@@ -357,7 +357,7 @@ export const SUBFLUJOS_ORACLE_POR_DEFECTO: Record<string, string[]> = {
 const claveOracle = (s: string) => s.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 
 /** Lo que suma una fila: su configuración, si la tiene; si no, el valor por defecto o su nombre */
-function subFlujosDeFila(nombre: string, config?: FilaG12): string[] {
+export function subFlujosDeFila(nombre: string, config?: FilaG12): string[] {
   const propios = (config?.oracle ?? []).map((s) => s.trim()).filter(Boolean);
   if (propios.length) return propios;
   return SUBFLUJOS_ORACLE_POR_DEFECTO[claveOracle(nombre)] ?? [nombre];

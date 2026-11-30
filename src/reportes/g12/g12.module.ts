@@ -15,6 +15,7 @@ import { G12Controller } from './g12.controller.js';
 import { HistorialG12Service } from './historial-g12.service.js';
 import { IdsG12Service } from './ids-g12.service.js';
 import { SolicitudesG12Service } from './solicitudes-g12.service.js';
+import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { OracleG12Service } from './oracle-g12.service.js';
 import { ReporteG12Service } from './reporte-g12.service.js';
 
@@ -44,6 +45,7 @@ import { ReporteG12Service } from './reporte-g12.service.js';
     HistorialG12Service,
     ActualizadorG12Service,
     OracleG12Service,
+    MonitoreoG12Service,
     IdsG12Service,
     SolicitudesG12Service,
   ],

@@ -352,9 +352,10 @@ export class OracleG12Service {
       .select('*')
       .eq('pais', pais)
       .order('creado_en', { ascending: false })
-      .limit(1);
+      .limit(40);
     if (error) return null;
-    const f = (data ?? [])[0] as
+    // Los del monitoreo de capacidad (uno cada 2 min, sin persona) no cuentan: su estado va en el monitoreo
+    const f = ((data ?? []) as Array<{ origen?: string }>).find((p) => p.origen !== 'monitoreo') as
       | {
           estado: PedidoOracleG12['estado'];
           usuario_email: string | null;

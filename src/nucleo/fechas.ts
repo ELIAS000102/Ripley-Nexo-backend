@@ -31,6 +31,14 @@ export function hoyEnPais(pais: string): string {
   }).format(new Date());
 }
 
+/** El día (YYYY-MM-DD) de un instante ISO, en la hora del país */
+export function diaEnPais(iso: string, pais: string): string {
+  const zona = ZONAS[pais.toUpperCase().trim()] ?? ZONAS.PE;
+  return new Intl.DateTimeFormat('en-CA', { timeZone: zona, year: 'numeric', month: '2-digit', day: '2-digit' }).format(
+    new Date(iso),
+  );
+}
+
 /** Suma días a una fecha YYYY-MM-DD. El mediodía evita saltos por horario de verano. */
 export function sumarDias(fecha: string, dias: number): string {
   const d = new Date(`${fecha}T12:00:00Z`);

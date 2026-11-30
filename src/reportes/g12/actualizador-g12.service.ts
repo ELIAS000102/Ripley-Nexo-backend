@@ -5,8 +5,9 @@ import { PerfilService } from '../../seguridad/sesion/perfil.service.js';
 import { hoyEnPais } from '../../nucleo/fechas.js';
 import { ConfiguracionG12Service } from './configuracion-g12.service.js';
 import { CuadrosG12Service } from './cuadros-g12.service.js';
-import { CLAVES_COMPONENTES, definicionDe, VIDA_REPORTE_MS, versionG12 } from './g12.componentes.js';
+import { CLAVES_COMPONENTES, COMPONENTE_ORACLE, definicionDe, VIDA_REPORTE_MS, versionG12 } from './g12.componentes.js';
 import { HistorialG12Service, type ActualizacionG12, type TipoActualizacionG12 } from './historial-g12.service.js';
+import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { OracleG12Service, type CargaOracleG12, type MiExcelG12, type PedidoOracleG12 } from './oracle-g12.service.js';
 import type { ClaveActualizacionG12 } from './historial-g12.service.js';
 import type { ClaveComponente, ConfiguracionG12 } from './interfaces/g12.interface.js';
@@ -94,6 +95,7 @@ export class ActualizadorG12Service {
     private readonly perfiles: PerfilService,
     private readonly oracle: OracleG12Service,
     @Optional() private readonly solicitudes?: SolicitudesG12Service,
+    @Optional() private readonly monitoreo?: MonitoreoG12Service,
   ) {}
 
   /**
@@ -322,6 +324,11 @@ export class ActualizadorG12Service {
             const cuadro = await this.reporte.generarCuadro(a.pais, clave, config);
             if (!(await this.latirOParar(a))) break;
             await this.cuadros.guardar(a.pais, { ...cuadro, actualizacionId: a.id, usuarioEmail: usuario.email });
+            // Las capacidades de DD Lima, al monitoreo: con ellas se mide cada carga del Oracle
+            if (clave === COMPONENTE_ORACLE) {
+              const filas = config.componentes.find((c) => c.clave === COMPONENTE_ORACLE)?.filas ?? [];
+              await this.monitoreo?.publicar(a.pais, filas, cuadro);
+            }
             await this.historial.anotarCuadro(a.id, a.pais, cuadro);
             this.invalidarEstado(a.pais);
           } catch (e) {

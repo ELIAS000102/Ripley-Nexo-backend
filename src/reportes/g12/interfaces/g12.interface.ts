@@ -468,6 +468,8 @@ export interface ReporteG12 {
   filas: Record<string, string[]>;
   /** Las filas que la configuración pide resaltar, por cuadro (se leen al armar el reporte: no hace falta volver a Ripley) */
   resaltadas: Record<string, string[]>;
+  /** El monitoreo de capacidad de DD Lima (null: no se pudo leer, o falta su SQL) */
+  monitoreo: MonitoreoG12 | null;
   /** Cada petición a Ripley de este reporte */
   peticiones: PeticionG12[];
   grupos: GrupoReporteG12[];
@@ -480,4 +482,65 @@ export interface ReporteG12 {
     reintentadas: number;
   };
   avisos: string[];
+}
+
+/** Qué tan cerca del límite está un módulo de DD Lima (umbrales por defecto 90, 95 y 100 %) */
+export type NivelMonitorG12 = 'normal' | 'vigilancia' | 'critico' | 'lleno';
+
+/** Un módulo de DD Lima medido: su capacidad para su fecha y lo que lleva */
+export interface FilaMonitorG12 {
+  fila: string;
+  fecha: string | null;
+  capacidad: number | null;
+  unidades: number | null;
+  porcentaje: number | null;
+  nivel: NivelMonitorG12;
+}
+
+/** Una alerta: un módulo y una fecha mientras estuvo sobre el umbral */
+export interface AlertaG12 {
+  id: string;
+  fila: string;
+  fecha: string;
+  nivel: Exclude<NivelMonitorG12, 'normal'>;
+  nivelMaximo: Exclude<NivelMonitorG12, 'normal'>;
+  porcentaje: number;
+  porcentajeMaximo: number;
+  unidades: number | null;
+  capacidad: number | null;
+  abiertaEn: string;
+  actualizadaEn: string;
+  /** null: sigue abierta */
+  cerradaEn: string | null;
+  /** 'bajo', 'fecha' o 'sin_fila' */
+  motivoCierre: string | null;
+}
+
+/**
+ * El monitoreo de capacidad de DD Lima: mientras algún módulo esté sobre el
+ * umbral, los Excel de carga suben unidades solos cada pocos minutos.
+ */
+export interface MonitoreoG12 {
+  vigilando: boolean;
+  vigilandoDesde: string | null;
+  /** El peor nivel de las alertas abiertas */
+  nivel: NivelMonitorG12;
+  /** La última medición (cada subida de unidades) */
+  medidoEn: string | null;
+  /** El día del cuadro DD Lima del que salen las capacidades, y cuándo se publicaron (null: no hay) */
+  hoy: string | null;
+  capacidadesEn: string | null;
+  ajustes: {
+    umbralVigilancia: number;
+    umbralCritico: number;
+    umbralLleno: number;
+    umbralSalida: number;
+    cadaVigilandoS: number;
+    cadaBaseS: number;
+    horarioDesde: string;
+    horarioHasta: string;
+  };
+  filas: FilaMonitorG12[];
+  /** Las de hoy: abiertas, o cerradas hoy */
+  alertas: AlertaG12[];
 }

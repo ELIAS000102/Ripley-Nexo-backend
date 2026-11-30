@@ -94,6 +94,9 @@ export const COMPONENTES_G12: DefinicionComponente[] = [
 
 export const CLAVES_COMPONENTES = COMPONENTES_G12.map((c) => c.clave);
 
+/** El cuadro cuyas unidades llegan del Oracle (y el que vigila el monitoreo de capacidad) */
+export const COMPONENTE_ORACLE: ClaveComponente = 'dd_lima';
+
 export const definicionDe = (clave: ClaveComponente) => COMPONENTES_G12.find((c) => c.clave === clave)!;
 
 /** Cómo se agrupan los cuadros en la plantilla, y cuáles llevan un total conjunto */

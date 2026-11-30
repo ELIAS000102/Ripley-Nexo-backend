@@ -1,6 +1,6 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
-import { hoyEnPais } from '../../nucleo/fechas.js';
+import { diaEnPais, hoyEnPais } from '../../nucleo/fechas.js';
 import { ConfiguracionG12Service } from './configuracion-g12.service.js';
 import { CuadrosG12Service } from './cuadros-g12.service.js';
 import { EjecutorG12Service, type RegistroG12 } from './ejecutor-g12.service.js';
@@ -12,8 +12,9 @@ import {
   sumarTotales,
   totalDe,
 } from './g12.calculo.js';
-import { CLAVES_COMPONENTES, definicionDe, GRUPOS_G12, versionG12 } from './g12.componentes.js';
+import { CLAVES_COMPONENTES, COMPONENTE_ORACLE, definicionDe, GRUPOS_G12, versionG12 } from './g12.componentes.js';
 import { normalizarConfiguracion } from './g12.validacion.js';
+import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { OracleG12Service } from './oracle-g12.service.js';
 import type { ProbarG12Dto } from './dto/g12.dto.js';
 import type {
@@ -26,19 +27,6 @@ import type {
   ReporteG12,
   SimulacionG12,
 } from './interfaces/g12.interface.js';
-
-/** El cuadro cuyas unidades llegan del Oracle */
-const COMPONENTE_ORACLE: ClaveComponente = 'dd_lima';
-
-/** El día (YYYY-MM-DD) de un instante, en la hora del país */
-function diaEnPais(iso: string, pais: string): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: pais === 'CL' ? 'America/Santiago' : 'America/Lima',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(iso));
-}
 
 /** "11/11 08:31" en la hora del país */
 function fechaHora(iso: string, pais: string): string {
@@ -79,6 +67,7 @@ export class ReporteG12Service {
     private readonly cuadros: CuadrosG12Service,
     private readonly contexto: ContextoPeticion,
     private readonly oracle: OracleG12Service,
+    @Optional() private readonly monitoreo?: MonitoreoG12Service,
   ) {}
 
   /** Cuántos ítems a la vez pide el ejecutor: la fila de la petición se pone con lo mismo */
@@ -93,10 +82,11 @@ export class ReporteG12Service {
    */
   async reporte(pais: string, opciones: { ligero?: boolean } = {}): Promise<ReporteG12> {
     const hoy = hoyEnPais(pais);
-    const [config, guardados, oracle] = await Promise.all([
+    const [config, guardados, oracle, monitoreo] = await Promise.all([
       this.configuracion.configuracion(pais),
       this.cuadros.todos(pais),
       this.oracle.datos(pais),
+      this.monitoreo?.leer(pais) ?? null,
     ]);
 
     const sinGenerar: ClaveComponente[] = [];
@@ -215,6 +205,7 @@ export class ReporteG12Service {
       resaltadas: Object.fromEntries(
         config.componentes.map((c) => [c.clave, c.filas.filter((f) => f.resaltada).map((f) => f.nombre)]),
       ),
+      monitoreo,
       peticiones: opciones.ligero ? [] : peticiones,
       grupos,
       // Los mismos que van dentro de cada cuadro: el ligero no los repite

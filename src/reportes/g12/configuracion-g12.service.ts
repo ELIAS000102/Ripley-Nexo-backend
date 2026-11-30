@@ -7,7 +7,8 @@ import { ConfiguracionReportesService } from '../comun/configuracion-reportes.se
 import { configuracionAXlsx, xlsxAConfiguracion } from './configuracion-xlsx.js';
 import { CuadrosG12Service } from './cuadros-g12.service.js';
 import { HistorialG12Service } from './historial-g12.service.js';
-import { definicionDe } from './g12.componentes.js';
+import { COMPONENTE_ORACLE, definicionDe } from './g12.componentes.js';
+import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { SUBFLUJOS_ORACLE_POR_DEFECTO } from './g12.calculo.js';
 import { configuracionVacia, normalizarConfiguracion } from './g12.validacion.js';
 import type { GuardarConfiguracionG12Dto } from './dto/g12.dto.js';
@@ -29,6 +30,7 @@ export class ConfiguracionG12Service {
     private readonly cuadros: CuadrosG12Service,
     private readonly historial: HistorialG12Service,
     @Optional() private readonly ids?: IdsG12Service,
+    @Optional() private readonly monitoreo?: MonitoreoG12Service,
   ) {}
 
   /**
@@ -134,6 +136,11 @@ export class ConfiguracionG12Service {
     // Los ids de lo que ya no está (un ítem cambiado tiene otra firma) se olvidan;
     // los de lo que no cambió se quedan. Lo nuevo se consulta en la próxima actualización
     await this.ids?.limpiar(pais, configuracion);
+    // El monitoreo usa las filas de DD Lima (sus sub-flujos, sus totales); si su cuadro se olvidó, se queda sin módulos
+    await this.monitoreo?.publicar(
+      pais,
+      configuracion.componentes.find((c) => c.clave === COMPONENTE_ORACLE)?.filas ?? [],
+    );
 
     this.auditoria.registrarCambio(
       anterior.configuracion ? { pais, cuadros: resumir(completar(anterior.configuracion)) } : null,
