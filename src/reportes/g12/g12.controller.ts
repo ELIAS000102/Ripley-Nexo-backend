@@ -1,4 +1,5 @@
 import {
+  Optional,
   BadRequestException,
   Body,
   Controller,
@@ -33,6 +34,7 @@ import {
   ProbarG12Dto,
 } from './dto/g12.dto.js';
 import { HistorialG12Service } from './historial-g12.service.js';
+import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { OracleG12Service } from './oracle-g12.service.js';
 import { ReporteG12Service } from './reporte-g12.service.js';
 import { SolicitudesG12Service } from './solicitudes-g12.service.js';
@@ -64,6 +66,7 @@ export class G12Controller {
     private readonly oracle: OracleG12Service,
     private readonly solicitudes: SolicitudesG12Service,
     private readonly cuadros: CuadrosG12Service,
+    @Optional() private readonly monitoreo?: MonitoreoG12Service,
   ) {}
 
   /**
@@ -94,6 +97,17 @@ export class G12Controller {
   @Get('estado')
   async estado(@Usuario() usuario: UsuarioAutenticado, @Query() query: PaisDto) {
     return this.actualizador.estado(query.pais ?? 'PE', usuario);
+  }
+
+  /**
+   * GET /reportes/g12/monitoreo?pais=PE — solo el monitoreo de capacidad de DD
+   * Lima: el estado, los módulos y las alertas de hoy. Lo pregunta Nexo cada
+   * minuto desde cualquier página para avisar de una alerta sin estar en el G12.
+   * Lee Supabase y nada más; null si el monitoreo todavía no está (falta su SQL).
+   */
+  @Get('monitoreo')
+  async verMonitoreo(@Query() query: PaisDto) {
+    return (await this.monitoreo?.leer(query.pais ?? 'PE')) ?? null;
   }
 
   /**

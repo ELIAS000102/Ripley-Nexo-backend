@@ -13,7 +13,15 @@ import { MatricesService } from '../../lead_time/matrices/matrices.service.js';
 import { nombreBase, type VigenciaTienda } from '../../lead_time/versionado.service.js';
 import { TIENDAS_MAXIMAS, type GuardarConfiguracionStDto } from './dto/reporte-st.dto.js';
 import type {
+  AgendaExcel,
+  BloqueoSt,
+  CdSt,
   EventoDeTienda,
+  FechasTienda,
+  ReporteStExcel,
+  SimulacionSt,
+  TablaExcel,
+  TiendaExcel,
   GrupoSt,
   MallaDeTienda,
   ModoMalla,
@@ -51,6 +59,10 @@ const NO_RESPONDE = /no está respondiendo|No se pudo contactar/;
 /** Lo que el reporte ST guarda en la tabla de configuración de los reportes */
 interface ConfiguracionSt {
   grupos: GrupoSt[];
+  /** Lo del reporte como el Excel: el CD, cómo se simula y los inventarios y feriados */
+  cd?: CdSt | null;
+  simulacion?: SimulacionSt | null;
+  bloqueos?: BloqueoSt[];
 }
 
 /** Un evento con su malla vigente y la vigencia de cada tienda */
@@ -99,6 +111,9 @@ export class ReporteStService {
       malla: mallas.info,
       actualizadoPor: fila.actualizadoPor,
       actualizadoEn: fila.actualizadoEn,
+      cd: fila.configuracion?.cd ?? null,
+      simulacion: fila.configuracion?.simulacion ?? null,
+      bloqueos: fila.configuracion?.bloqueos ?? [],
       grupos: (fila.configuracion?.grupos ?? []).map((g) => ({
         ...g,
         tiendas: g.tiendas.map((t) => ({
@@ -117,9 +132,24 @@ export class ReporteStService {
    * no se deja; un grupo repetido tampoco, que en pantalla no se distinguirían.
    */
   async guardar(pais: string, dto: GuardarConfiguracionStDto, usuario: UsuarioAutenticado) {
+    const agendaPicking = (a?: { scheduleId: string; nombre: string; servicio?: string | null } | null) =>
+      a ? { scheduleId: a.scheduleId, nombre: a.nombre, servicio: a.servicio ?? null } : null;
     const grupos: GrupoSt[] = dto.grupos.map((g) => ({
       nombre: g.nombre.trim(),
+      recepcionDesde: g.recepcionDesde ?? null,
       tiendas: g.tiendas.map((t) => ({
+        pickingRt: agendaPicking(t.pickingRt),
+        pickingDt: agendaPicking(t.pickingDt),
+        lugar: t.lugar
+          ? {
+              regionId: t.lugar.regionId,
+              region: t.lugar.region,
+              comunaId: t.lugar.comunaId,
+              comuna: t.lugar.comuna,
+              oficinaId: t.lugar.oficinaId ?? null,
+            }
+          : null,
+        recepcionDesde: t.recepcionDesde ?? null,
         codigo: t.codigo.trim(),
         nombre: t.nombre.trim(),
         recepcion: {
@@ -158,8 +188,56 @@ export class ReporteStService {
     if (tiendas.size > TIENDAS_MAXIMAS) errores.push(`Son demasiadas tiendas: el máximo es ${TIENDAS_MAXIMAS}.`);
     if (errores.length) throw new BadRequestException(errores.join(' '));
 
+    for (const b of dto.bloqueos ?? []) {
+      if (b.hasta < b.desde) errores.push(`El ${b.tipo} de la tienda ${b.codigo} termina antes de empezar.`);
+    }
+    if (errores.length) throw new BadRequestException(errores.join(' '));
+
     const anterior = await this.leerConfiguracion(pais);
-    const actualizadoEn = await this.configuraciones.guardar<ConfiguracionSt>('st', pais, { grupos }, usuario);
+    // Lo que no se manda se conserva: el panel de prueba guarda solo los grupos
+    const previa = anterior.configuracion;
+    const configuracion: ConfiguracionSt = {
+      grupos,
+      cd:
+        dto.cd === undefined
+          ? (previa?.cd ?? null)
+          : dto.cd && {
+              id: dto.cd.id,
+              codigo: dto.cd.codigo.trim(),
+              nombre: dto.cd.nombre,
+              picking: agendaPicking(dto.cd.picking)!,
+            },
+      simulacion:
+        dto.simulacion === undefined
+          ? (previa?.simulacion ?? null)
+          : dto.simulacion && {
+              sku: dto.simulacion.sku.trim(),
+              metodo: dto.simulacion.metodo.trim().toUpperCase(),
+              servicio: dto.simulacion.servicio.trim().toUpperCase(),
+              canal: dto.simulacion.canal?.trim() || 'TVI',
+            },
+      bloqueos:
+        dto.bloqueos === undefined
+          ? (previa?.bloqueos ?? [])
+          : dto.bloqueos.map((b) => ({ codigo: b.codigo.trim(), tipo: b.tipo, desde: b.desde, hasta: b.hasta, nota: b.nota?.trim() || null })),
+    };
+    // Lo mismo con lo nuevo de cada tienda: guardar desde el panel de prueba no lo borra
+    const tiendaPrevia = new Map((previa?.grupos ?? []).flatMap((g) => g.tiendas).map((t) => [t.codigo, t]));
+    for (const g of configuracion.grupos) {
+      const dtoGrupo = dto.grupos.find((x) => x.nombre.trim() === g.nombre);
+      const grupoPrevio = (previa?.grupos ?? []).find((x) => x.nombre === g.nombre);
+      if (dtoGrupo?.recepcionDesde === undefined) g.recepcionDesde = grupoPrevio?.recepcionDesde ?? null;
+      for (const t of g.tiendas) {
+        const enDto = dtoGrupo?.tiendas.find((x) => x.codigo.trim() === t.codigo);
+        const antes = tiendaPrevia.get(t.codigo);
+        if (!antes || !enDto) continue;
+        if (enDto.pickingRt === undefined) t.pickingRt = antes.pickingRt ?? null;
+        if (enDto.pickingDt === undefined) t.pickingDt = antes.pickingDt ?? null;
+        if (enDto.lugar === undefined) t.lugar = antes.lugar ?? null;
+        if (enDto.recepcionDesde === undefined) t.recepcionDesde = antes.recepcionDesde ?? null;
+      }
+    }
+    const actualizadoEn = await this.configuraciones.guardar<ConfiguracionSt>('st', pais, configuracion, usuario);
 
     const resumen = (gs: GrupoSt[] | null | undefined) =>
       (gs ?? []).map((g) => `${g.nombre}: ${g.tiendas.map((t) => t.codigo).join(', ') || '—'}`);

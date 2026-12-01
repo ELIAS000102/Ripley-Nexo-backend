@@ -33,11 +33,61 @@ export interface TiendaSt {
   nombre: string;
   recepcion: AgendaRecepcionSt;
   transferencia: AgendaTransferenciaSt;
+  /** Las agendas de picking de la tienda (retiro en tienda y despacho), para el reporte como el Excel */
+  pickingRt?: AgendaPickingSt | null;
+  pickingDt?: AgendaPickingSt | null;
+  /** Dónde está, para simular la entrega desde el CD (la fecha real) */
+  lugar?: LugarSt | null;
+  /** Desde cuántos días después de hoy se lee su recepción (manda sobre la del grupo) */
+  recepcionDesde?: number | null;
+}
+
+/** Una agenda de picking: Ripley la lee por su `scheduleId` (el «ID_AGENDA» del Excel) */
+export interface AgendaPickingSt {
+  scheduleId: string;
+  nombre: string;
+  servicio: string | null;
+}
+
+/** La región y el distrito de una tienda, con sus ids, y el id de su oficina (el «courier» del simulador) */
+export interface LugarSt {
+  regionId: string;
+  region: string;
+  comunaId: string;
+  comuna: string;
+  oficinaId?: string | null;
+}
+
+/** El CD que abastece a las tiendas: su oficina (el almacén del simulador) y su agenda de picking */
+export interface CdSt {
+  id: string;
+  codigo: string;
+  nombre: string;
+  picking: AgendaPickingSt;
+}
+
+/** Cómo se simula la fecha real: retiro en tienda (RT) de servicio ST, con este SKU */
+export interface SimulacionSt {
+  sku: string;
+  metodo: string;
+  servicio: string;
+  canal: string;
+}
+
+/** Un día que la tienda no recepciona: un inventario o un feriado (las dos fechas incluidas) */
+export interface BloqueoSt {
+  codigo: string;
+  tipo: 'inventario' | 'feriado';
+  desde: string;
+  hasta: string;
+  nota?: string | null;
 }
 
 export interface GrupoSt {
   nombre: string;
   tiendas: TiendaSt[];
+  /** Desde cuántos días después de hoy se lee la recepción de sus tiendas (1 en RM, 2 en provincia) */
+  recepcionDesde?: number | null;
 }
 
 /** Lo que dice la matriz base de una tienda */
@@ -160,6 +210,75 @@ export interface ReporteSt {
     tiendas: number;
     fallidas: Array<{ codigo: string; agenda: Vista; error: string }>;
     /** La API corporativa dejó de responder y no se preguntó por el resto */
+    caida: boolean;
+  };
+}
+
+/* ───────── El reporte como el Excel (REPORTE CHILE) ───────── */
+
+/** Una agenda en el reporte: sus días en las fechas de su tabla (null si no tiene ese día) */
+export interface AgendaExcel {
+  nombre: string;
+  servicio: string | null;
+  dias: (DiaSt | null)[];
+  error?: string;
+}
+
+/**
+ * Las fechas de una tienda: la teórica (el picking del CD más la matriz, corrida
+ * si cae en un inventario o un feriado) y la real (la del simulador).
+ */
+export interface FechasTienda {
+  /** Con qué matriz se calculó: la base o un evento */
+  malla: string | null;
+  etiqueta: string | null;
+  transferencia: string | null;
+  recepcionTeorica: string | null;
+  /** Si la recepción cayó en un bloqueo y se corrió */
+  ajuste: { tipo: BloqueoSt['tipo']; desde: string; hasta: string; original: string } | null;
+  despachoTeorico: string | null;
+  despachoReal: string | null;
+  agendaReal: string | null;
+  /** Real menos teórica, en días (positivo: la real llega después) */
+  difReal: number | null;
+  /** De hoy a la fecha real, en días */
+  ltDias: number | null;
+  /** Por qué falta alguna de las dos */
+  avisoTeorica: string | null;
+  avisoReal: string | null;
+}
+
+export interface TiendaExcel {
+  codigo: string;
+  nombre: string;
+  pickingRt: AgendaExcel | null;
+  pickingDt: AgendaExcel | null;
+  recepcion: AgendaExcel;
+  /** Desde qué día se leyó su recepción */
+  recepcionDesde: string;
+  fechas: FechasTienda;
+}
+
+export type TablaExcel = 'pickingRt' | 'pickingDt' | 'recepcion';
+export type TotalesExcel = Record<TablaExcel, TotalDia[]>;
+
+export interface ReporteStExcel {
+  parametros: {
+    pais: string;
+    hoy: string;
+    /** Las fechas de cada tabla: el picking desde hoy, la recepción desde el primer día que se lee */
+    fechas: { picking: string[]; recepcion: string[]; cd: string[] };
+  };
+  malla: ReporteSt['malla'];
+  /** El picking del CD, y el primer día con picking abierto desde hoy (de ahí sale la fecha teórica) */
+  cd: { codigo: string; nombre: string; agenda: string; dias: (DiaSt | null)[]; pickingRef: string | null; error?: string } | null;
+  grupos: Array<{ nombre: string; tiendas: TiendaExcel[]; totales: TotalesExcel }>;
+  totales: TotalesExcel;
+  /** Lo que falta configurar para que el reporte salga entero */
+  pendiente: { pickingRt: number; pickingDt: number; lugar: number; cd: boolean };
+  cobertura: {
+    tiendas: number;
+    fallidas: Array<{ codigo: string; agenda: TablaExcel | 'cd' | 'simulacion'; error: string }>;
     caida: boolean;
   };
 }

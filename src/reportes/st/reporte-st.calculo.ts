@@ -2,6 +2,7 @@ import type { CapacityByDay } from '../../ripley/interfaces/ripley.interface.js'
 import { soloFecha, sumarDias } from '../../nucleo/fechas.js';
 import { DIAS, type Dia, type TiendaInterpretada } from '../../lead_time/matrices/interfaces/matriz.interface.js';
 import type {
+  BloqueoSt,
   DiaRecepcionSt,
   DiaSt,
   DiaTransferenciaSt,
@@ -187,4 +188,59 @@ export function totalizar(fechas: string[], filas: Array<(DiaSt | null)[]>): Tot
       abiertas,
     };
   });
+}
+
+/* ───────── La fecha teórica, como en el Excel ───────── */
+
+/**
+ * La recepción teórica de lo que el CD pickea `fechaPicking`: el primer día
+ * desde esa fecha en que la tienda transfiere según la matriz, más los días
+ * que tarda en recepcionarse (lo que el Excel llama LT_ARRIBO).
+ */
+export function recepcionTeorica(
+  fechaPicking: string,
+  malla: MallaDeTienda,
+): { transferencia: string; recepcion: string; etiqueta: string } | null {
+  for (let i = 0; i < 7; i++) {
+    const dia = sumarDias(fechaPicking, i);
+    const par = malla.pares.find((p) => p.transfiere === diaDeLaSemana(dia));
+    if (par) return { transferencia: dia, recepcion: sumarDias(dia, par.diasHastaRecepcion), etiqueta: par.etiqueta };
+  }
+  return null;
+}
+
+/** Los días de la semana en que la tienda recepciona, según la matriz */
+export const diasDeRecepcion = (malla: MallaDeTienda): Dia[] => [...new Set(malla.pares.map((p) => p.recepciona))];
+
+/**
+ * Si la recepción cae en un inventario o un feriado de la tienda, se corre al
+ * día siguiente del bloqueo en que la tienda recepciona. Primero los
+ * inventarios y después los feriados, como el Excel; un bloqueo pegado a otro
+ * del mismo tipo también se salta.
+ */
+export function aplicarBloqueos(
+  fecha: string,
+  diasRecepcion: Dia[],
+  bloqueos: BloqueoSt[],
+): { fecha: string; ajuste: { tipo: BloqueoSt['tipo']; desde: string; hasta: string; original: string } | null } {
+  const frecuencia = diasRecepcion.length ? diasRecepcion : [...DIAS];
+  let actual = fecha;
+  let ajuste: { tipo: BloqueoSt['tipo']; desde: string; hasta: string; original: string } | null = null;
+  for (const tipo of ['inventario', 'feriado'] as const) {
+    for (let vuelta = 0; vuelta < 10; vuelta++) {
+      const b = bloqueos.find((x) => x.tipo === tipo && dentroDe(actual, x));
+      if (!b) break;
+      let candidata = sumarDias(b.hasta, 1);
+      for (let i = 0; i < 7 && !frecuencia.includes(diaDeLaSemana(candidata)); i++) candidata = sumarDias(candidata, 1);
+      ajuste ??= { tipo: b.tipo, desde: b.desde, hasta: b.hasta, original: fecha };
+      actual = candidata;
+    }
+  }
+  return { fecha: actual, ajuste };
+}
+
+/** Los días de una agenda en las fechas de su tabla */
+export function enFechas(fechas: string[], dias: CapacityByDay[]): (DiaSt | null)[] {
+  const m = porFecha(dias);
+  return fechas.map((f) => m.get(f) ?? null);
 }
