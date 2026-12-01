@@ -190,24 +190,7 @@ export function totalizar(fechas: string[], filas: Array<(DiaSt | null)[]>): Tot
   });
 }
 
-/* ───────── La fecha teórica, como en el Excel ───────── */
-
-/**
- * La recepción teórica de lo que el CD pickea `fechaPicking`: el primer día
- * desde esa fecha en que la tienda transfiere según la matriz, más los días
- * que tarda en recepcionarse (lo que el Excel llama LT_ARRIBO).
- */
-export function recepcionTeorica(
-  fechaPicking: string,
-  malla: MallaDeTienda,
-): { transferencia: string; recepcion: string; etiqueta: string } | null {
-  for (let i = 0; i < 7; i++) {
-    const dia = sumarDias(fechaPicking, i);
-    const par = malla.pares.find((p) => p.transfiere === diaDeLaSemana(dia));
-    if (par) return { transferencia: dia, recepcion: sumarDias(dia, par.diasHastaRecepcion), etiqueta: par.etiqueta };
-  }
-  return null;
-}
+/* ───────── Los inventarios y feriados, encima de la fecha de Lead time ───────── */
 
 /** Los días de la semana en que la tienda recepciona, según la matriz */
 export const diasDeRecepcion = (malla: MallaDeTienda): Dia[] => [...new Set(malla.pares.map((p) => p.recepciona))];
@@ -237,10 +220,4 @@ export function aplicarBloqueos(
     }
   }
   return { fecha: actual, ajuste };
-}
-
-/** Los días de una agenda en las fechas de su tabla */
-export function enFechas(fechas: string[], dias: CapacityByDay[]): (DiaSt | null)[] {
-  const m = porFecha(dias);
-  return fechas.map((f) => m.get(f) ?? null);
 }

@@ -1,0 +1,140 @@
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
+import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
+import { ConfiguracionStService } from './configuracion-st.service.js';
+import { DatosStService, type ActualizacionSt } from './datos-st.service.js';
+import type { ReporteSt } from './interfaces/reporte-st.interface.js';
+import { ReporteStService, TIENDAS_A_LA_VEZ } from './reporte-st.service.js';
+
+/** Cada cuánto da señal de vida una actualización, también mientras espera a Ripley */
+const LATIDO_MS = 30_000;
+/** Cuánto vale el estado de un país antes de volver a leerlo */
+const ESTADO_MS = 1000;
+
+/** Lo que el panel pregunta cada pocos segundos: barato, sin el reporte */
+export interface EstadoSt {
+  enCurso: ActualizacionSt | null;
+  ultima: ActualizacionSt | null;
+  /** Cuándo se generó el reporte guardado: si cambia, el panel lo vuelve a pedir */
+  version: string | null;
+}
+
+/**
+ * Las actualizaciones del Reporte ST, como las del G12: **en el backend, en
+ * segundo plano**. Quien pulsa «Actualizar» recibe respuesta al momento y puede
+ * cerrar la pestaña; el backend sigue tienda por tienda con el token de esa
+ * persona y, al terminar, guarda el reporte para todos. Los paneles abiertos
+ * ven el avance y, cuando cambia la versión, el reporte nuevo.
+ *
+ * Una a la vez por país. Si el backend se reinicia a mitad, deja de dar señal
+ * de vida y a los 3 minutos se libera sola.
+ */
+@Injectable()
+export class ActualizadorStService {
+  private readonly logger = new Logger(ActualizadorStService.name);
+  /** Las que corren en este proceso, y quién pidió cancelarlas */
+  private readonly enMarcha = new Map<string, { cancelar: string | null }>();
+  private readonly estados = new Map<string, { hasta: number; promesa: Promise<EstadoSt> }>();
+
+  constructor(
+    private readonly configuracion: ConfiguracionStService,
+    private readonly reporte: ReporteStService,
+    private readonly datos: DatosStService,
+    private readonly contexto: ContextoPeticion,
+  ) {}
+
+  async lanzar(usuario: UsuarioAutenticado, pais: string): Promise<ActualizacionSt> {
+    const { configuracion, semillas } = await this.configuracion.actual(pais);
+    const total = configuracion.grupos.reduce((n, g) => n + g.tiendas.length, 0);
+    if (!total)
+      throw new BadRequestException(
+        'El Reporte ST de este país todavía no tiene tiendas: agrégalas en la pestaña "Configuración".',
+      );
+    const a = await this.datos.crear(pais, usuario, total);
+    this.estados.delete(pais);
+    this.enMarcha.set(a.id, { cancelar: null });
+    void this.correr(a, usuario, async () => {
+      const r = await this.reporte.generar({
+        pais,
+        configuracion,
+        semillas,
+        usuarioEmail: usuario.email ?? null,
+        actualizacionId: a.id,
+        avance: async (hechas, codigo) => {
+          this.estados.delete(pais);
+          return !this.enMarcha.get(a.id)?.cancelar && (await this.datos.latir(a.id, { hechas, actual: codigo }));
+        },
+      });
+      return r;
+    });
+    return a;
+  }
+
+  async cancelar(pais: string, id: string, usuario: UsuarioAutenticado) {
+    const a = await this.datos.enCurso(pais);
+    if (!a || a.id !== id) throw new BadRequestException('Esa actualización ya no está en curso.');
+    const propia = this.enMarcha.get(id);
+    if (!propia) {
+      // Corre en otro proceso (o se perdió): se da por cancelada; si sigue viva, su latido lo verá
+      if (
+        a.usuarioEmail &&
+        a.usuarioEmail !== usuario.email &&
+        Date.now() - new Date(a.latido ?? a.inicio).getTime() < LATIDO_MS * 2
+      )
+        throw new ForbiddenException('La está corriendo otro servidor: espera a que termine.');
+      await this.datos.terminar(id, 'cancelada', `Cancelada por ${usuario.email ?? 'alguien'}.`);
+    } else propia.cancelar = usuario.email ?? 'alguien';
+    this.estados.delete(pais);
+    return { cancelada: true };
+  }
+
+  /** Lo que está pasando en el país: lo pregunta cada panel abierto cada pocos segundos */
+  estado(pais: string): Promise<EstadoSt> {
+    const guardado = this.estados.get(pais);
+    if (guardado && guardado.hasta > Date.now()) return guardado.promesa;
+    const promesa = (async () => {
+      const [enCurso, ultima, version] = await Promise.all([
+        this.datos.enCurso(pais),
+        this.datos.ultima(pais),
+        this.datos.versionReporte(pais),
+      ]);
+      return { enCurso, ultima, version };
+    })();
+    this.estados.set(pais, { hasta: Date.now() + ESTADO_MS, promesa });
+    promesa.catch(() => this.estados.delete(pais));
+    return promesa;
+  }
+
+  /** La actualización en sí, con la identidad (y el token de Ripley) de quien la lanzó */
+  private async correr(a: ActualizacionSt, usuario: UsuarioAutenticado, generar: () => Promise<ReporteSt>) {
+    await this.contexto.ejecutar(async () => {
+      this.contexto.identificarUsuario(usuario.id, usuario.email);
+      this.contexto.activarSecuencial({ aLaVez: TIENDAS_A_LA_VEZ * 2 });
+      const latido = setInterval(() => void this.datos.latir(a.id), LATIDO_MS);
+      latido.unref?.();
+      try {
+        const r = await generar();
+        const cancelada = this.enMarcha.get(a.id)?.cancelar;
+        if (cancelada) {
+          await this.datos.terminar(a.id, 'cancelada', `Cancelada por ${cancelada}.`);
+          return;
+        }
+        // Si la dieron por abandonada mientras tanto, no pisa lo que haya
+        if (!(await this.datos.latir(a.id))) return;
+        await this.datos.guardarReporte(a.pais, r);
+        await this.datos.terminar(
+          a.id,
+          'terminada',
+          r.cobertura.fallidas.length ? `${r.cobertura.fallidas.length} lecturas fallaron.` : null,
+        );
+      } catch (e) {
+        this.logger.error(`Reporte ST de ${a.pais}: ${(e as Error).message}`);
+        await this.datos.terminar(a.id, 'fallida', (e as Error).message).catch(() => undefined);
+      } finally {
+        clearInterval(latido);
+        this.enMarcha.delete(a.id);
+        this.estados.delete(a.pais);
+      }
+    });
+  }
+}

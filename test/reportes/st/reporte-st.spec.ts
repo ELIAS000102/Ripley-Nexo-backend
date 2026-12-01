@@ -1,17 +1,30 @@
 import { BadGatewayException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import type { ContextoPeticion } from '../../../src/nucleo/contexto/contexto-peticion.service.js';
 import type { CatalogosRipleyService } from '../../../src/ripley/catalogos.service.js';
 import type { CapacityByDay } from '../../../src/ripley/interfaces/ripley.interface.js';
-import { RipleyApiError } from '../../../src/ripley/ripley.errors.js';
-import type { SupabaseService } from '../../../src/nucleo/supabase/supabase.service.js';
-import { ConfiguracionReportesService } from '../../../src/reportes/comun/configuracion-reportes.service.js';
 import { interpretarTienda } from '../../../src/lead_time/matrices/matriz.calculo.js';
 import type { MatricesService } from '../../../src/lead_time/matrices/matrices.service.js';
-import type { GruposLeadtimeService } from '../../../src/lead_time/grupos.service.js';
+import type { FechasDeCodigo, GruposLeadtimeService } from '../../../src/lead_time/grupos.service.js';
 import type { TiendaMalla } from '../../../src/lead_time/matrices/interfaces/matriz.interface.js';
-import type { GrupoSt, MallaDeTienda, TiendaSt } from '../../../src/reportes/st/interfaces/reporte-st.interface.js';
+import type { RecepcionService } from '../../../src/agendas/recepcion/recepcion.service.js';
+import type { TransferenciaAgendasService } from '../../../src/agendas/transferencia/transferencia-agendas.service.js';
+import type {
+  ConfiguracionSt,
+  MallaDeTienda,
+  TiendaCfgSt,
+} from '../../../src/reportes/st/interfaces/reporte-st.interface.js';
 import {
+  aConfiguracionActual,
+  firmaRecepcion,
+  firmaSimulacion,
+  firmaTransferencia,
+  normalizarConfiguracionSt,
+} from '../../../src/reportes/st/configuracion-st.js';
+import { configuracionStAXlsx, xlsxAConfiguracionSt } from '../../../src/reportes/st/configuracion-st-xlsx.js';
+import type { DatosStService, FilaIdsSt } from '../../../src/reportes/st/datos-st.service.js';
+import { fechaTeorica } from '../../../src/reportes/st/reporte-st.service.js';
+import {
+  aplicarBloqueos,
   cruzarAgendas,
   diaDeLaSemana,
   mallaDeTienda,
@@ -22,6 +35,7 @@ import {
   type MallaUsada,
 } from '../../../src/reportes/st/reporte-st.calculo.js';
 import { ReporteStService } from '../../../src/reportes/st/reporte-st.service.js';
+import type { SimulacionService } from '../../../src/simulacion/simulacion.service.js';
 
 /**
  * El reporte ST: cómo se cruzan la agenda de recepción y la de transferencia
@@ -176,49 +190,255 @@ describe('El cruce con la matriz de valle', () => {
   });
 });
 
-describe('El servicio', () => {
-  const tienda = (codigo: string, nombre: string): TiendaSt => ({
-    codigo,
-    nombre,
-    recepcion: { scheduleId: `r-${codigo}`, capacityId: `cr-${codigo}`, nombre: `Recepción ${nombre}`, servicio: 'ST' },
-    transferencia: {
-      scheduleId: `t-${codigo}`,
-      capacityId: `ct-${codigo}`,
-      nombre: `CD a ${nombre}`,
-      servicio: 'ST',
-      origen: { code: '10095', nombre: 'Fulfillment' },
-      destino: { code: codigo, nombre },
-      buscadaPor: 'destino',
-    },
+describe('Los inventarios y feriados, encima de la fecha de Lead time', () => {
+  it('una recepción en inventario o feriado se corre al siguiente día que la tienda recepciona', () => {
+    const bloqueos = [
+      { codigo: '10002', tipo: 'inventario' as const, desde: '2026-10-14', hasta: '2026-10-14' },
+      { codigo: '10002', tipo: 'feriado' as const, desde: '2026-10-15', hasta: '2026-10-15' },
+    ];
+    // Mall Concepción recepciona L, M, W, J, V. El miércoles 14 es inventario → el jueves 15, que es feriado → el viernes 16
+    expect(aplicarBloqueos('2026-10-14', ['L', 'M', 'W', 'J', 'V'], bloqueos)).toEqual({
+      fecha: '2026-10-16',
+      ajuste: { tipo: 'inventario', desde: '2026-10-14', hasta: '2026-10-14', original: '2026-10-14' },
+    });
+    // Punta Arenas solo recepciona los lunes: un feriado el lunes 26 la manda al lunes 2
+    expect(
+      aplicarBloqueos(
+        '2026-10-26',
+        ['L'],
+        [{ codigo: '10096', tipo: 'feriado', desde: '2026-10-26', hasta: '2026-10-26' }],
+      ).fecha,
+    ).toBe('2026-11-02');
+    expect(aplicarBloqueos('2026-10-20', ['L'], bloqueos)).toEqual({ fecha: '2026-10-20', ajuste: null });
+  });
+});
+
+/** Una tienda de la configuración, escrita con códigos y nombres */
+const tiendaCfg = (codigo: string, extra: Partial<TiendaCfgSt> = {}): TiendaCfgSt => ({
+  codigo,
+  nombre: `Tienda ${codigo}`,
+  agendaRecepcion: `Recepción ${codigo}`,
+  origen: '10095',
+  agendaTransferencia: `CD a ${codigo}`,
+  region: 'Magallanes',
+  provincia: '',
+  distrito: 'Punta Arenas',
+  recepcionDesde: null,
+  ...extra,
+});
+
+describe('La configuración, con códigos y nombres como el G12', () => {
+  it('se limpia, se completa y dice cada error con su grupo y su tienda', () => {
+    const ok = normalizarConfiguracionSt({
+      grupos: [
+        {
+          nombre: ' Sur ',
+          recepcionDesde: '2',
+          tiendas: [{ ...tiendaCfg('10096'), nombre: ' Punta Arenas ', recepcionDesde: 7 }],
+        },
+      ],
+      simulacion: { almacen: '10095', sku: '2000123', metodo: 'rt', servicio: 'st' },
+    });
+    expect(ok.errores).toEqual([]);
+    expect(ok.configuracion).toMatchObject({
+      version: 2,
+      semanas: 4,
+      grupoLeadtimeId: null,
+      simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
+      grupos: [
+        { nombre: 'Sur', recepcionDesde: 2, tiendas: [{ codigo: '10096', nombre: 'Punta Arenas', recepcionDesde: 7 }] },
+      ],
+    });
+
+    const mal = normalizarConfiguracionSt({
+      semanas: 12,
+      grupos: [
+        { nombre: 'RM', tiendas: [tiendaCfg('10002', { agendaRecepcion: '' })] },
+        { nombre: 'rm', tiendas: [tiendaCfg('10002', { origen: 'CD' })] },
+      ],
+      bloqueos: [{ codigo: '10002', tipo: 'vacaciones', desde: '2026-10-20', hasta: '2026-10-19' }],
+    });
+    expect(mal.errores).toEqual([
+      'Las semanas van de 1 a 8.',
+      'RM, tienda 10002: falta la agenda de recepción.',
+      'El grupo "rm" está dos veces.',
+      'rm, tienda 10002: el origen de la transferencia es el código de la sucursal (10095).',
+      'La tienda 10002 está en "RM" y en "rm": solo puede estar en uno.',
+      'Inventarios y feriados, fila 1: el tipo es "inventario" o "feriado".',
+      'Inventarios y feriados, fila 1: termina antes de empezar.',
+    ]);
   });
 
+  it('la de antes (ids elegidos en el panel) pasa a códigos y nombres, y sus ids quedan como semillas', () => {
+    const { configuracion, semillas } = aConfiguracionActual({
+      cd: { codigo: '10095' },
+      simulacion: { sku: '2000123', metodo: 'RT', servicio: 'ST' },
+      grupos: [
+        {
+          nombre: 'Sur',
+          recepcionDesde: 2,
+          tiendas: [
+            {
+              codigo: '10096',
+              nombre: 'Punta Arenas',
+              recepcion: { scheduleId: 'r-1', capacityId: 'cr-1', nombre: 'Recepción PA', servicio: 'ST' },
+              transferencia: {
+                scheduleId: 't-1',
+                capacityId: 'ct-1',
+                nombre: 'CD a PA',
+                origen: { code: '10095', nombre: 'Fulfillment' },
+                destino: { code: '10096', nombre: 'Punta Arenas' },
+              },
+              lugar: { region: 'Magallanes', comuna: 'Punta Arenas' },
+            },
+          ],
+        },
+      ],
+    });
+    const t = configuracion.grupos[0].tiendas[0];
+    expect(t).toEqual({
+      codigo: '10096',
+      nombre: 'Punta Arenas',
+      agendaRecepcion: 'Recepción PA',
+      origen: '10095',
+      agendaTransferencia: 'CD a PA',
+      region: 'Magallanes',
+      provincia: '',
+      distrito: 'Punta Arenas',
+      recepcionDesde: null,
+    });
+    expect(configuracion.simulacion).toEqual({
+      almacen: '10095',
+      sku: '2000123',
+      metodo: 'RT',
+      servicio: 'ST',
+      canal: 'TVI',
+    });
+    expect(semillas.get(firmaRecepcion(t))).toMatchObject({ capacityId: 'cr-1' });
+    expect(semillas.get(firmaTransferencia(t))).toMatchObject({ capacityId: 'ct-1', origen: { code: '10095' } });
+    // La de ahora se lee tal cual
+    expect(aConfiguracionActual(configuracion).configuracion).toBe(configuracion);
+  });
+
+  it('se exporta a Excel y se vuelve a importar igual (los ids en gris se ignoran)', async () => {
+    const c: ConfiguracionSt = {
+      version: 2,
+      grupoLeadtimeId: 'a0000000-0000-4000-8000-000000000001',
+      semanas: 3,
+      simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
+      bloqueos: [{ codigo: '10096', tipo: 'feriado', desde: '2026-12-08', hasta: '2026-12-08', nota: 'Inmaculada' }],
+      grupos: [
+        { nombre: 'RM', recepcionDesde: 1, tiendas: [tiendaCfg('10002', { region: '', distrito: '' })] },
+        {
+          nombre: 'Sur',
+          recepcionDesde: 2,
+          tiendas: [tiendaCfg('10096', { provincia: 'Magallanes', recepcionDesde: 7 })],
+        },
+      ],
+    };
+    const ids = new Map([
+      [firmaRecepcion(c.grupos[0].tiendas[0]), { scheduleId: 'r-1', capacityId: 'cr-1', nombre: 'x', servicio: null }],
+    ]);
+    const xlsx = await configuracionStAXlsx(c, 'CL', 'Matriz ST', ids);
+    const leido = await xlsxAConfiguracionSt(xlsx);
+    expect(leido.grupoLeadtime).toBe('Matriz ST');
+    const { configuracion, errores } = normalizarConfiguracionSt({
+      ...leido.entrada,
+      grupoLeadtimeId: c.grupoLeadtimeId,
+    });
+    expect(errores).toEqual([]);
+    expect(configuracion).toEqual(c);
+  });
+});
+
+describe('La fecha teórica, de Lead time', () => {
+  const mallas = {
+    valle: new Map([['10096', PUNTA_ARENAS]]),
+    eventos: [],
+    info: { cargada: true, base: 'Valle', grupo: { id: 'g', nombre: 'Matriz ST' }, eventos: [] },
+  };
+  const lt = (extra: Partial<FechasDeCodigo> = {}): FechasDeCodigo => ({
+    codigo: '10096',
+    nombre: 'Punta Arenas',
+    usada: 'Valle',
+    venta: '2026-10-12',
+    transferencia: '2026-10-15',
+    recepcion: '2026-10-26',
+    despacho: '2026-10-27',
+    diasHastaDespacho: 15,
+    ...extra,
+  });
+
+  it('es la de Lead time para una venta de hoy; un inventario corre la recepción y el despacho con ella', () => {
+    expect(fechaTeorica('10096', lt(), mallas, [], null)).toEqual({
+      malla: 'Valle',
+      transferencia: '2026-10-15',
+      recepcionTeorica: '2026-10-26',
+      ajuste: null,
+      despachoTeorico: '2026-10-27',
+      avisoTeorica: null,
+    });
+    // Inventario el lunes 26: Punta Arenas solo recepciona los lunes → el 2; el despacho, un día después
+    const corrida = fechaTeorica(
+      '10096',
+      lt(),
+      mallas,
+      [{ codigo: '10096', tipo: 'inventario', desde: '2026-10-26', hasta: '2026-10-27' }],
+      null,
+    );
+    expect([corrida.recepcionTeorica, corrida.despachoTeorico, corrida.ajuste?.original]).toEqual([
+      '2026-11-02',
+      '2026-11-03',
+      '2026-10-26',
+    ]);
+  });
+
+  it('dice por qué no la hay', () => {
+    expect(fechaTeorica('10096', undefined, mallas, [], null).avisoTeorica).toBe(
+      'La tienda no está en las matrices de Lead time ("Matriz ST").',
+    );
+    expect(
+      fechaTeorica(
+        '10096',
+        lt({ error: 'No tiene ningún día de transferencia con recepción.', recepcion: undefined }),
+        mallas,
+        [],
+        null,
+      ),
+    ).toMatchObject({
+      malla: 'Valle',
+      avisoTeorica: 'No tiene ningún día de transferencia con recepción.',
+    });
+    expect(fechaTeorica('10096', lt(), mallas, [], 'No se pudo calcular el Lead time: x').avisoTeorica).toMatch(
+      /No se pudo calcular/,
+    );
+  });
+});
+
+describe('El reporte', () => {
+  const HOY = '2026-10-12';
+  const grupoSt = {
+    id: 'g-st',
+    pais: 'CL',
+    nombre: 'Matriz ST',
+    descripcion: '',
+    tipo: 'matriz',
+    creadoEn: '2026-10-01T00:00:00Z',
+  };
+
   function montar(
-    grupos: GrupoSt[] | null,
     opciones: {
-      recepcion?: (id: string) => Promise<unknown>;
-      transferencia?: (id: string) => Promise<unknown>;
-      eventos?: unknown[];
-      sinGrupo?: boolean;
+      guardados?: Map<string, FilaIdsSt>;
+      recepcion?: () => Promise<unknown>;
+      simular?: () => Promise<unknown>;
     } = {},
   ) {
-    const guardados: unknown[] = [];
-    const consulta = {
-      select: () => consulta,
-      eq: () => consulta,
-      maybeSingle: async () => ({
-        data: grupos ? { configuracion: { grupos }, actualizado_por: 'u@r.cl', actualizado_en: 'x' } : null,
-        error: null,
-      }),
-      upsert: (fila: unknown) => {
-        guardados.push(fila);
-        return consulta;
-      },
-      single: async () => ({ data: { actualizado_en: '2026-10-08T12:00:00Z' }, error: null }),
-    };
-    const supabase = { admin: { from: () => consulta } } as unknown as SupabaseService;
     const catalogos = {
-      capacidadesDeRecepcion: vi.fn(opciones.recepcion ?? (async () => ({ capacityByDayArray: [] }))),
-      capacidadesDeTransferencia: vi.fn(opciones.transferencia ?? (async () => ({ capacityByDayArray: [] }))),
+      capacidadesDeRecepcion: vi.fn(
+        opciones.recepcion ?? (async () => ({ capacityByDayArray: [dia('2026-10-26', 300, 100)] })),
+      ),
+      capacidadesDeTransferencia: vi.fn(async () => ({ capacityByDayArray: [dia('2026-10-15', 200, 20)] })),
+      oficinaExacta: vi.fn(async (code: string) => ({ id: `of-${code}`, code })),
     };
     const matrices = {
       baseVigente: async () => ({
@@ -230,249 +450,232 @@ describe('El servicio', () => {
           ],
         ]),
       }),
-      eventosConVigencia: async () => opciones.eventos ?? [],
+      eventosConVigencia: async () => [],
     } as unknown as MatricesService;
-    // El grupo de matrices del país: uno, o ninguno si se pide así
-    const grupoSt = {
-      id: 'g-st',
-      pais: 'CL',
-      nombre: 'Matriz ST (Site to Store)',
-      descripcion: '',
-      tipo: 'matriz',
-      creadoEn: '2026-10-01T00:00:00Z',
-    };
     const gruposLeadtime = {
-      gruposDeMatrices: async () => (opciones.sinGrupo ? [] : [grupoSt]),
-      grupoDeMatrices: async () => (opciones.sinGrupo ? null : grupoSt),
+      grupoDeMatrices: async () => grupoSt,
+      calcular: vi.fn(async () => ({
+        filas: [
+          {
+            codigo: '10096',
+            nombre: 'Punta Arenas',
+            usada: 'Valle',
+            venta: HOY,
+            transferencia: '2026-10-15',
+            recepcion: '2026-10-26',
+            despacho: '2026-10-26',
+            diasHastaDespacho: 14,
+          },
+        ],
+      })),
     } as unknown as GruposLeadtimeService;
-    const auditoria = { registrarCambio: vi.fn() } as unknown as ContextoPeticion;
+    const recepciones = {
+      listarAgendasPorOficina: vi.fn(async (codigo: string) => [
+        { scheduleId: `r-${codigo}`, capacityId: `cr-${codigo}`, nombre: `Recepción ${codigo}`, typeOfService: 'ST' },
+        { scheduleId: 'r-otra', capacityId: 'cr-otra', nombre: 'Recepción Express', typeOfService: 'ST' },
+      ]),
+    };
+    const transferencias = {
+      listarAgendas: vi.fn(async (f: { destinos: string[] }) => [
+        {
+          scheduleId: `t-${f.destinos[0]}`,
+          capacityId: `ct-${f.destinos[0]}`,
+          nombre: `CD a ${f.destinos[0]}`,
+          typeOfService: 'ST',
+          origen: { code: '10095', nombre: 'Fulfillment' },
+          destino: { code: f.destinos[0], nombre: 'Tienda' },
+        },
+      ]),
+    };
+    const simulacion = {
+      listarRegiones: vi.fn(async () => [{ id: 'r-12', nombre: 'Magallanes' }]),
+      regionDetalle: vi.fn(async () => ({
+        id: 'r-12',
+        name: 'Magallanes',
+        provinces: [{ name: 'Magallanes', communes: [{ id: 'c-pa', name: 'Punta Arenas', code: '12101' }] }],
+      })),
+      resolverProductos: vi.fn(async () => [{ sku: '2000123', quantity: '1' }]),
+      simularResuelto: vi.fn(
+        opciones.simular ??
+          (async () => ({
+            resultados: [
+              {
+                typeOfService: 'ST',
+                agenda: 'ST Punta Arenas',
+                opciones: [{ fechaEntrega: '2026-11-04T05:00:00Z' }, { fechaEntrega: '2026-11-06T05:00:00Z' }],
+              },
+            ],
+            errores: [],
+            mensaje: '',
+          })),
+      ),
+    };
+    const datos = {
+      cargarIds: vi.fn(async () => opciones.guardados ?? new Map()),
+      guardarIds: vi.fn(async () => undefined),
+    };
     const servicio = new ReporteStService(
-      new ConfiguracionReportesService(supabase),
       catalogos as unknown as CatalogosRipleyService,
       matrices,
       gruposLeadtime,
-      auditoria,
+      recepciones as unknown as RecepcionService,
+      transferencias as unknown as TransferenciaAgendasService,
+      simulacion as unknown as SimulacionService,
+      datos as unknown as DatosStService,
     );
-    return { servicio, catalogos, guardados, auditoria };
+    return { servicio, catalogos, recepciones, transferencias, simulacion, datos };
   }
-  const USUARIO = { id: 'u-1', email: 'u@ripley.cl' };
-
-  it('el reporte cruza las dos agendas y suma por grupo', async () => {
-    const { servicio, catalogos } = montar(
-      [{ nombre: 'Sur', tiendas: [tienda('10096', 'Punta Arenas'), tienda('10002', 'Mall Concepcion')] }],
+  const configuracion = (extra: Partial<ConfiguracionSt> = {}): ConfiguracionSt => ({
+    version: 2,
+    grupoLeadtimeId: 'g-st',
+    semanas: 3,
+    simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
+    bloqueos: [{ codigo: '10096', tipo: 'inventario', desde: '2026-10-26', hasta: '2026-10-27' }],
+    grupos: [
       {
-        recepcion: async (id) => ({
-          capacityByDayArray: id === 'cr-10096' ? [dia('2026-10-26', 300, 100)] : [dia('2026-10-26', 50, 50, false)],
-        }),
-        transferencia: async (id) => ({ capacityByDayArray: id === 'ct-10096' ? [dia('2026-10-15', 200, 20)] : [] }),
+        nombre: 'Sur',
+        recepcionDesde: 2,
+        tiendas: [tiendaCfg('10096', { nombre: 'Punta Arenas', recepcionDesde: 7 })],
       },
-    );
-
-    const r = await servicio.reporte('CL', 2, '2026-10-15');
-
-    expect(r.parametros.fechas).toHaveLength(14);
-    const [pa, mc] = r.grupos[0].tiendas;
-    expect(pa.malla?.transfiere).toEqual(['J']);
-    expect(pa.transferencia.dias[0]).toMatchObject({
-      fecha: '2026-10-15',
-      disponible: 180,
-      recepcion: { fecha: '2026-10-26', dia: { disponible: 200 } },
-    });
-    expect(pa.recepcion.dias[11]).toMatchObject({
-      fecha: '2026-10-26',
-      transferencias: [{ fecha: '2026-10-15', dia: { disponible: 180 } }],
-    });
-    expect(mc.malla).toBeNull();
-    // El 26 de Mall Concepción está cerrado: no entra en el total del grupo
-    expect(r.grupos[0].totales.recepcion[11]).toMatchObject({ asignado: 300, utilizado: 100, abiertas: 1 });
-    expect(r.totales.transferencia[0]).toMatchObject({ asignado: 200, disponible: 180 });
-    // Las transferencias se leen desde antes, para la recepción del primer día
-    expect(catalogos.capacidadesDeTransferencia).toHaveBeenCalledWith('ct-10096', 'CL', '05-09-2026');
-    expect(catalogos.capacidadesDeRecepcion).toHaveBeenCalledWith('cr-10096', 'CL', '15-10-2026');
+    ],
+    ...extra,
   });
 
-  it('una agenda sin capacidad (404) sale vacía y no cuenta como fallo', async () => {
-    const { servicio } = montar([{ nombre: 'Sur', tiendas: [tienda('10096', 'Punta Arenas')] }], {
-      recepcion: async () => {
-        throw new RipleyApiError('No hay datos para ese recurso');
-      },
+  it('la primera vez busca las agendas por su nombre, guarda los ids y arma el reporte', async () => {
+    const m = montar();
+    const r = await m.servicio.generar({
+      pais: 'CL',
+      configuracion: configuracion(),
+      hoy: HOY,
+      usuarioEmail: 'u@ripley.cl',
     });
-    const r = await servicio.reporte('CL', 1, '2026-10-12');
-    expect(r.cobertura.fallidas).toEqual([]);
-    expect(r.grupos[0].tiendas[0].recepcion.dias.every((d) => d === null)).toBe(true);
+
+    expect(r.parametros.fechas).toHaveLength(21);
+    expect(m.catalogos.capacidadesDeRecepcion).toHaveBeenCalledWith('cr-10096', 'CL', '12-10-2026');
+    // Las transferencias, desde 40 días antes: la recepción de los primeros días la alimenta una anterior
+    expect(m.catalogos.capacidadesDeTransferencia).toHaveBeenCalledWith('ct-10096', 'CL', '02-09-2026');
+    const t = r.grupos[0].tiendas[0];
+    expect(t.transferencia.dias[3]).toMatchObject({
+      fecha: '2026-10-15',
+      malla: 'Valle',
+      recepcion: { fecha: '2026-10-26', etiqueta: 'A' },
+    });
+    expect(t.recepcion.dias[14]).toMatchObject({ fecha: '2026-10-26', transferencias: [{ fecha: '2026-10-15' }] });
+    expect(t.recepcionDesde).toBe('2026-10-19');
+    // Lead time da el 26, que es inventario: pasa al lunes 2. El simulador da el 4
+    expect(t.fechas).toMatchObject({
+      malla: 'Valle',
+      recepcionTeorica: '2026-11-02',
+      despachoTeorico: '2026-11-02',
+      despachoReal: '2026-11-04',
+      agendaReal: 'ST Punta Arenas',
+      difReal: 2,
+      ltDias: 23,
+    });
+    expect(m.simulacion.simularResuelto).toHaveBeenCalledWith(
+      expect.objectContaining({
+        almacen: { id: 'of-10095', code: '10095' },
+        courier: { id: 'of-10096', code: '10096' },
+        deliveryMethod: 'RT',
+        typeOfServiceCode: 'ST',
+      }),
+    );
+    const guardados = m.datos.guardarIds.mock.calls[0] as unknown as [string, FilaIdsSt[]];
+    expect(guardados[1].map((f) => f.tipo).sort()).toEqual(['recepcion', 'simulacion', 'transferencia']);
+    expect(r.cobertura).toMatchObject({ tiendas: 1, fallidas: [], caida: false, idsGuardados: 0, idsConsultados: 2 });
+    expect(r.usuarioEmail).toBe('u@ripley.cl');
+  });
+
+  it('con los ids guardados va directo a las capacidades: no vuelve a buscar agendas ni lugares', async () => {
+    const t = tiendaCfg('10096');
+    const ahora = '2026-10-10T00:00:00Z';
+    const guardados = new Map<string, FilaIdsSt>([
+      [
+        firmaRecepcion(t),
+        {
+          firma: firmaRecepcion(t),
+          tipo: 'recepcion',
+          ids: { scheduleId: 'r', capacityId: 'cr-guardada', nombre: 'Recepción 10096', servicio: 'ST' },
+          consultadoEn: ahora,
+        },
+      ],
+      [
+        firmaTransferencia(t),
+        {
+          firma: firmaTransferencia(t),
+          tipo: 'transferencia',
+          ids: { scheduleId: 't', capacityId: 'ct-guardada', nombre: 'CD a 10096', servicio: 'ST' },
+          consultadoEn: ahora,
+        },
+      ],
+      [
+        firmaSimulacion(t, '10095'),
+        {
+          firma: firmaSimulacion(t, '10095'),
+          tipo: 'simulacion',
+          ids: {
+            regionId: 'r-12',
+            region: 'Magallanes',
+            comunaId: 'c-pa',
+            comuna: 'Punta Arenas',
+            oficina: { id: 'of-10096', code: '10096' },
+            almacen: { id: 'of-10095', code: '10095' },
+          },
+          consultadoEn: ahora,
+        },
+      ],
+    ]);
+    const m = montar({ guardados });
+    const r = await m.servicio.generar({ pais: 'CL', configuracion: configuracion(), hoy: HOY });
+    expect(m.recepciones.listarAgendasPorOficina).not.toHaveBeenCalled();
+    expect(m.transferencias.listarAgendas).not.toHaveBeenCalled();
+    expect(m.simulacion.listarRegiones).not.toHaveBeenCalled();
+    expect(m.catalogos.capacidadesDeRecepcion).toHaveBeenCalledWith('cr-guardada', 'CL', '12-10-2026');
+    expect(r.cobertura).toMatchObject({ idsGuardados: 2, idsConsultados: 0 });
+    expect(m.datos.guardarIds).toHaveBeenCalledWith('CL', []);
+  });
+
+  it('una agenda que no existe se dice con las que hay; lo que falta configurar no cuenta como fallo', async () => {
+    const m = montar();
+    const r = await m.servicio.generar({
+      pais: 'CL',
+      configuracion: configuracion({
+        simulacion: null,
+        grupos: [
+          { nombre: 'Sur', recepcionDesde: 2, tiendas: [tiendaCfg('10096', { agendaRecepcion: 'Recepción Navidad' })] },
+        ],
+      }),
+      hoy: HOY,
+    });
+    const t = r.grupos[0].tiendas[0];
+    expect(t.recepcion.error).toBe(
+      'La oficina 10096 no tiene la agenda de recepción "Recepción Navidad". Hay: Recepción 10096, Recepción Express.',
+    );
+    expect(t.recepcion.dias.every((d) => d === null)).toBe(true);
+    expect(t.fechas.avisoReal).toMatch(/Falta configurar la simulación/);
+    expect(r.cobertura.fallidas.map((f) => f.agenda)).toEqual(['recepcion']);
   });
 
   it('si la API corporativa deja de responder, no se sigue preguntando', async () => {
-    const tiendas = ['10001', '10002', '10003', '10004', '10005', '10006', '10007'].map((c) =>
-      tienda(c, `Tienda ${c}`),
-    );
     const caida = new BadGatewayException(
-      'La API corporativa respondió 503 al consultar: la de CHILE no está respondiendo ahora mismo.',
+      'La API corporativa respondió 503: la de CHILE no está respondiendo ahora mismo.',
     );
-    const { servicio, catalogos } = montar([{ nombre: 'RM', tiendas }], {
+    const tiendas = ['10001', '10002', '10003', '10004', '10005'].map((c) =>
+      tiendaCfg(c, { region: '', distrito: '' }),
+    );
+    const m = montar({
       recepcion: async () => {
         throw caida;
       },
-      transferencia: async () => {
-        throw caida;
-      },
     });
-
-    const r = await servicio.reporte('CL', 1, '2026-10-12');
-
-    expect(r.cobertura.caida).toBe(true);
-    // Solo el primer lote, de tres tiendas, llega a preguntar
-    expect(catalogos.capacidadesDeRecepcion).toHaveBeenCalledTimes(3);
-    expect(r.cobertura.fallidas).toHaveLength(14);
-    expect(r.grupos[0].tiendas[6].recepcion.error).toMatch(/No se consultó/);
-  });
-
-  describe('con una malla de evento', () => {
-    // En el evento "Cyber", Punta Arenas transfiere el jueves y recepciona el viernes (sin el +7).
-    // La vigencia es de RECEPCIÓN: el viernes 16
-    const conVigencia = (desde: string, hasta: string) => ({
-      nombre: 'Cyber',
-      cargadoEn: '2026-10-09T10:00:00Z',
-      porCodigo: new Map([
-        ['10096', interpretarTienda(fila('10096', 'Punta Arenas', [_, _, _, 'A', _, _, _], [_, _, _, _, 'A', _, _]))],
-      ]),
-      vigencias: new Map([['10096', { codigo: '10096', desde, hasta }]]),
-    });
-    const cyber = conVigencia('2026-10-16', '2026-10-16');
-    const consultar = (malla?: string, evento = cyber) =>
-      montar([{ nombre: 'Sur', tiendas: [tienda('10096', 'Punta Arenas')] }], {
-        eventos: [evento],
-        transferencia: async () => ({ capacityByDayArray: [dia('2026-10-15', 200, 20), dia('2026-10-22', 200, 0)] }),
-        recepcion: async () => ({
-          capacityByDayArray: [dia('2026-10-16', 300, 0), dia('2026-10-26', 300, 0), dia('2026-11-02', 300, 0)],
-        }),
-      }).servicio.reporte('CL', 2, '2026-10-15', malla);
-    const vinculos = (r: Awaited<ReturnType<typeof consultar>>) =>
-      r.grupos[0].tiendas[0].transferencia.dias
-        .filter(Boolean)
-        .map((d) => `${d!.fecha} ${d!.malla} → ${d!.recepcion?.fecha}`);
-
-    it('en automático, va con el evento la transferencia que recepciona dentro de la vigencia; las demás, con la de valle', async () => {
-      const r = await consultar();
-      // El jueves 15 recepciona según el evento el viernes 16, que está en la vigencia; el 22 recepcionaría el 23, que no
-      expect(vinculos(r)).toEqual(['2026-10-15 Cyber → 2026-10-16', '2026-10-22 Valle → 2026-11-02']);
-      expect([r.malla.modo, r.malla.eventos, r.grupos[0].tiendas[0].eventos]).toEqual([
-        'auto',
-        [{ nombre: 'Cyber', cargadaEn: '2026-10-09T10:00:00Z', tiendas: 1 }],
-        [{ nombre: 'Cyber', desde: '2026-10-16', hasta: '2026-10-16' }],
-      ]);
-    });
-
-    it('la vigencia es de recepción: ponerla en el día de la transferencia no la hace del evento', async () => {
-      // Del 15 al 15: el jueves 15 recepcionaría con el evento el 16, fuera de la vigencia
-      expect(vinculos(await consultar(undefined, conVigencia('2026-10-15', '2026-10-15')))).toEqual([
-        '2026-10-15 Valle → 2026-10-26',
-        '2026-10-22 Valle → 2026-11-02',
-      ]);
-    });
-
-    it('la última transferencia del evento es la que recepciona el último día de la vigencia', async () => {
-      // Hasta el 23: el jueves 22 recepciona con el evento el viernes 23, dentro; es la última
-      expect(vinculos(await consultar(undefined, conVigencia('2026-10-16', '2026-10-23')))).toEqual([
-        '2026-10-15 Cyber → 2026-10-16',
-        '2026-10-22 Cyber → 2026-10-23',
-      ]);
-      // Hasta el 22: el 23 ya queda fuera y el jueves 22 vuelve a la de valle
-      expect(vinculos(await consultar(undefined, conVigencia('2026-10-16', '2026-10-22')))).toEqual([
-        '2026-10-15 Cyber → 2026-10-16',
-        '2026-10-22 Valle → 2026-11-02',
-      ]);
-    });
-
-    it('los días de recepción dentro de la vigencia se enseñan como del evento; los demás, de valle', async () => {
-      const r = await consultar();
-      const recepcion = r.grupos[0].tiendas[0].recepcion.dias.filter(Boolean).map((d) => `${d!.fecha} ${d!.malla}`);
-      expect(recepcion).toEqual(['2026-10-16 Cyber', '2026-10-26 Valle']);
-    });
-
-    it('"valle" no usa el evento aunque esté en vigencia', async () => {
-      expect(vinculos(await consultar('valle'))).toEqual([
-        '2026-10-15 Valle → 2026-10-26',
-        '2026-10-22 Valle → 2026-11-02',
-      ]);
-    });
-
-    it('un evento por su nombre se usa todos los días en sus tiendas, sin mirar la vigencia', async () => {
-      const r = await consultar('cyber');
-      expect([r.malla.modo, vinculos(r)]).toEqual([
-        'Cyber',
-        ['2026-10-15 Cyber → 2026-10-16', '2026-10-22 Cyber → 2026-10-23'],
-      ]);
-    });
-
-    it('un evento que no existe se dice, con los que hay', async () => {
-      await expect(consultar('Navidad')).rejects.toThrow('No hay ningún evento "Navidad" cargado. Los que hay: Cyber.');
-    });
-  });
-
-  it('sin tiendas no hay reporte, y se dice cómo empezar', async () => {
-    await expect(montar(null).servicio.reporte('CL')).rejects.toThrow(/agrega un grupo/);
-  });
-
-  it('las matrices son las del grupo de matrices del país, y sin grupo se dice dónde crearlo', async () => {
-    const tiendas = [{ nombre: 'Sur', tiendas: [tienda('10096', 'Punta Arenas')] }];
-    const conGrupo = await montar(tiendas).servicio.configuracion('CL');
-    expect([conGrupo.malla.grupo, conGrupo.malla.grupos.length]).toEqual([
-      { id: 'g-st', nombre: 'Matriz ST (Site to Store)' },
-      1,
-    ]);
-    const sinGrupo = await montar(tiendas, { sinGrupo: true }).servicio.configuracion('CL');
-    expect([sinGrupo.malla.cargada, sinGrupo.malla.grupo]).toEqual([false, null]);
-    expect(sinGrupo.malla.aviso).toMatch(/No hay ningún grupo de matrices en CL: créalo en "Matrices y mallas"/);
-  });
-
-  it('la configuración dice qué tiendas están en la matriz', async () => {
-    const { servicio } = montar([
-      { nombre: 'Sur', tiendas: [tienda('10096', 'Punta Arenas'), tienda('10002', 'Mall Concepcion')] },
-    ]);
-    const c = await servicio.configuracion('CL');
-    expect(c.malla.cargada).toBe(true);
-    expect(c.grupos[0].tiendas.map((t) => !!t.malla)).toEqual([true, false]);
-    expect(await servicio.comprobarMalla('CL', ' 10096 ')).toMatchObject({
-      incluida: true,
-      tienda: { desfase: 0, transfiere: ['J'] },
-    });
-  });
-
-  it('guardar rechaza una tienda en dos grupos y un grupo repetido', async () => {
-    const { servicio, guardados } = montar(null);
-    await expect(
-      servicio.guardar(
-        'CL',
-        {
-          grupos: [
-            { nombre: 'RM', tiendas: [tienda('10002', 'A')] },
-            { nombre: 'rm', tiendas: [tienda('10002', 'A')] },
-          ],
-        },
-        USUARIO,
-      ),
-    ).rejects.toThrow(/dos veces.*solo puede estar en uno/);
-    expect(guardados).toEqual([]);
-  });
-
-  it('guardar reemplaza los grupos y queda en el historial de cambios', async () => {
-    const { servicio, guardados, auditoria } = montar([{ nombre: 'Sur', tiendas: [] }]);
-    const r = await servicio.guardar(
-      'CL',
-      { grupos: [{ nombre: ' RM ', tiendas: [tienda('10002', 'Mall')] }] },
-      USUARIO,
-    );
-    expect(r).toMatchObject({ grupos: 1, tiendas: 1 });
-    expect(guardados[0]).toMatchObject({
-      tipo: 'st',
+    const r = await m.servicio.generar({
       pais: 'CL',
-      actualizado_por: 'u@ripley.cl',
-      configuracion: { grupos: [{ nombre: 'RM', tiendas: [{ codigo: '10002' }] }] },
+      configuracion: configuracion({ grupos: [{ nombre: 'RM', recepcionDesde: 1, tiendas }] }),
+      hoy: HOY,
     });
-    expect(auditoria.registrarCambio).toHaveBeenCalledWith(
-      { pais: 'CL', grupos: ['Sur: —'] },
-      { pais: 'CL', grupos: ['RM: 10002'] },
-    );
+    expect(r.cobertura.caida).toBe(true);
+    // Solo el primer lote, de tres tiendas, llega a pedir la recepción
+    expect(m.catalogos.capacidadesDeRecepcion).toHaveBeenCalledTimes(3);
+    expect(r.grupos[0].tiendas[4].recepcion.error).toMatch(/No se consultó/);
   });
 });

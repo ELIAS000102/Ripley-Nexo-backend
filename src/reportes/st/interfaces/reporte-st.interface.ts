@@ -3,71 +3,39 @@ import type { Dia, ParMalla } from '../../../lead_time/matrices/interfaces/matri
 /** Las dos agendas que se cruzan por cada tienda */
 export type Vista = 'recepcion' | 'transferencia';
 
-/** Una punta de la transferencia, como se lee en pantalla */
-export interface LadoSt {
-  code: string | null;
-  nombre: string;
-}
+/* ───────── La configuración (como el G12: con códigos y nombres, los ids aparte) ───────── */
 
-/** La agenda de recepción de la tienda: la oficina es la propia tienda */
-export interface AgendaRecepcionSt {
-  scheduleId: string;
-  /** El de su capacidad: con él se leen los días sin volver a resolver la agenda */
-  capacityId: string;
-  nombre: string;
-  servicio: string | null;
-}
-
-/** La agenda de transferencia que llega a la tienda */
-export interface AgendaTransferenciaSt extends AgendaRecepcionSt {
-  origen: LadoSt | null;
-  destino: LadoSt;
-  /** Cómo se encontró en el panel: por la sucursal de stock o por el clúster de destino */
-  buscadaPor: 'origen' | 'destino';
-}
-
-/** Una tienda del reporte, con sus dos agendas ya elegidas */
-export interface TiendaSt {
-  /** El código de la tienda: el de su oficina de recepción y el de la matriz base */
+/**
+ * Una tienda del reporte, escrita como se edita: con su código y los nombres
+ * de sus agendas. Los ids de Ripley salen de `st_ids` (se consultan una vez).
+ */
+export interface TiendaCfgSt {
   codigo: string;
   nombre: string;
-  recepcion: AgendaRecepcionSt;
-  transferencia: AgendaTransferenciaSt;
-  /** Las agendas de picking de la tienda (retiro en tienda y despacho), para el reporte como el Excel */
-  pickingRt?: AgendaPickingSt | null;
-  pickingDt?: AgendaPickingSt | null;
-  /** Dónde está, para simular la entrega desde el CD (la fecha real) */
-  lugar?: LugarSt | null;
-  /** Desde cuántos días después de hoy se lee su recepción (manda sobre la del grupo) */
-  recepcionDesde?: number | null;
-}
-
-/** Una agenda de picking: Ripley la lee por su `scheduleId` (el «ID_AGENDA» del Excel) */
-export interface AgendaPickingSt {
-  scheduleId: string;
-  nombre: string;
-  servicio: string | null;
-}
-
-/** La región y el distrito de una tienda, con sus ids, y el id de su oficina (el «courier» del simulador) */
-export interface LugarSt {
-  regionId: string;
+  /** El nombre de la agenda de recepción de la oficina de la tienda */
+  agendaRecepcion: string;
+  /** El código de la sucursal de stock de la que sale la transferencia (10095) */
+  origen: string;
+  /** El nombre de la agenda de transferencia que llega a la tienda */
+  agendaTransferencia: string;
+  /** Dónde está, para el simulador: los nombres de Ripley ("" si falta) */
   region: string;
-  comunaId: string;
-  comuna: string;
-  oficinaId?: string | null;
+  provincia: string;
+  distrito: string;
+  /** Desde cuántos días después de hoy se lee su recepción en la vista resumida (manda sobre la del grupo) */
+  recepcionDesde: number | null;
 }
 
-/** El CD que abastece a las tiendas: su oficina (el almacén del simulador) y su agenda de picking */
-export interface CdSt {
-  id: string;
-  codigo: string;
+export interface GrupoCfgSt {
   nombre: string;
-  picking: AgendaPickingSt;
+  /** 1 en RM, 2 en provincia… */
+  recepcionDesde: number | null;
+  tiendas: TiendaCfgSt[];
 }
 
-/** Cómo se simula la fecha real: retiro en tienda (RT) de servicio ST, con este SKU */
-export interface SimulacionSt {
+/** Con qué se simula la fecha real: retiro en tienda (RT), servicio ST, desde el almacén */
+export interface SimulacionCfgSt {
+  almacen: string;
   sku: string;
   metodo: string;
   servicio: string;
@@ -83,11 +51,44 @@ export interface BloqueoSt {
   nota?: string | null;
 }
 
-export interface GrupoSt {
+export interface ConfiguracionSt {
+  version: 2;
+  /** El grupo de Lead time (de matrices) que da la malla y la fecha teórica */
+  grupoLeadtimeId: string | null;
+  /** Cuántas semanas desde hoy enseña el reporte */
+  semanas: number;
+  simulacion: SimulacionCfgSt | null;
+  bloqueos: BloqueoSt[];
+  grupos: GrupoCfgSt[];
+}
+
+/* ───────── Los ids de Ripley guardados (st_ids) ───────── */
+
+export type TipoIdsSt = 'recepcion' | 'transferencia' | 'simulacion';
+
+export interface IdsAgendaSt {
+  scheduleId: string;
+  capacityId: string;
   nombre: string;
-  tiendas: TiendaSt[];
-  /** Desde cuántos días después de hoy se lee la recepción de sus tiendas (1 en RM, 2 en provincia) */
-  recepcionDesde?: number | null;
+  servicio: string | null;
+  origen?: LadoSt | null;
+  destino?: LadoSt | null;
+}
+export interface IdsSimulacionSt {
+  regionId: string;
+  region: string;
+  comunaId: string;
+  comuna: string;
+  oficina: { id: string; code: string };
+  almacen: { id: string; code: string };
+}
+
+/* ───────── El reporte ───────── */
+
+/** Una punta de la transferencia, como se lee en pantalla */
+export interface LadoSt {
+  code: string | null;
+  nombre: string;
 }
 
 /** Lo que dice la matriz base de una tienda */
@@ -132,7 +133,6 @@ export interface DiaRecepcionSt extends DiaSt {
 
 /** Un día de transferencia con la recepción que le toca */
 export interface DiaTransferenciaSt extends DiaSt {
-  /** La malla con la que se cruza ese día */
   malla: string | null;
   recepcion: VinculoSt | null;
 }
@@ -144,12 +144,7 @@ export interface EventoDeTienda {
   hasta: string;
 }
 
-/**
- * Qué matriz usa el reporte:
- * - "auto": la de un evento en las recepciones de su vigencia en cada tienda (y las transferencias que llegan a ellas), y la base el resto;
- * - "valle" (o "regular"): la base siempre, aunque haya eventos;
- * - el nombre de un evento: ese evento todos los días en sus tiendas, y la base en las demás.
- */
+/** "auto", "valle" (o "regular") o el nombre de un evento */
 export type ModoMalla = string;
 
 /** Una agenda dentro del reporte: alineada con las fechas, `null` donde no hay día */
@@ -160,17 +155,41 @@ export interface AgendaReporte<D> {
   error?: string;
 }
 
+/**
+ * Las fechas de una tienda: la teórica (la de Lead time para una venta de hoy,
+ * corrida si la recepción cae en un inventario o un feriado) y la real (la del
+ * simulador). Y cuánto se separan.
+ */
+export interface FechasTienda {
+  /** Con qué matriz la calculó Lead time: la base o un evento */
+  malla: string | null;
+  transferencia: string | null;
+  recepcionTeorica: string | null;
+  ajuste: { tipo: BloqueoSt['tipo']; desde: string; hasta: string; original: string } | null;
+  despachoTeorico: string | null;
+  despachoReal: string | null;
+  agendaReal: string | null;
+  /** Real menos teórica, en días (positivo: la real llega después) */
+  difReal: number | null;
+  /** De hoy a la real, en días */
+  ltDias: number | null;
+  avisoTeorica: string | null;
+  avisoReal: string | null;
+}
+
 export interface TiendaReporte {
   codigo: string;
   nombre: string;
   /** La base; `null` si la tienda no está en la matriz base vigente */
   malla: MallaDeTienda | null;
-  /** Los eventos en los que está la tienda, con su vigencia en ella */
   eventos: EventoDeTienda[];
   origen: LadoSt | null;
   destino: LadoSt;
   recepcion: AgendaReporte<DiaRecepcionSt>;
   transferencia: AgendaReporte<DiaTransferenciaSt>;
+  /** Desde qué día se enseña su recepción en la vista resumida */
+  recepcionDesde: string;
+  fechas: FechasTienda;
 }
 
 /** La suma de un día, contando solo los días abiertos */
@@ -186,99 +205,33 @@ export interface TotalDia {
 
 export type TotalesSt = Record<Vista, TotalDia[]>;
 
+export interface InfoMallaSt {
+  cargada: boolean;
+  /** Cómo se llama la base en el país: "Valle" en CL, "Regular" en PE */
+  base: string;
+  /** El grupo de Lead time vinculado, o null */
+  grupo: { id: string; nombre: string } | null;
+  archivo?: string | null;
+  cargadaEn?: string;
+  aviso?: string;
+  eventos: Array<{ nombre: string; cargadaEn: string; tiendas: number }>;
+}
+
 export interface ReporteSt {
-  parametros: { pais: string; desde: string; semanas: number; fechas: string[] };
-  malla: {
-    cargada: boolean;
-    /** Cómo se llama la matriz base en el país: "Valle" en CL, "Regular" en PE */
-    base: string;
-    /** El grupo de lead time cuyas matrices se cruzan, o null si el país no tiene */
-    grupo: { id: string; nombre: string } | null;
-    /** Los grupos de matrices del país, para poder elegir otro */
-    grupos: Array<{ id: string; nombre: string }>;
-    archivo?: string | null;
-    cargadaEn?: string;
-    aviso?: string;
-    /** Con qué se calculó: "auto", "valle" o el nombre de un evento */
-    modo: ModoMalla;
-    /** Los eventos del país, para poder elegir uno */
-    eventos: Array<{ nombre: string; cargadaEn: string; tiendas: number }>;
-  };
+  parametros: { pais: string; hoy: string; semanas: number; fechas: string[] };
+  generado: string;
+  usuarioEmail: string | null;
+  actualizacionId: string | null;
+  malla: InfoMallaSt;
   grupos: Array<{ nombre: string; tiendas: TiendaReporte[]; totales: TotalesSt }>;
   totales: TotalesSt;
   cobertura: {
     tiendas: number;
-    fallidas: Array<{ codigo: string; agenda: Vista; error: string }>;
+    fallidas: Array<{ codigo: string; agenda: Vista | 'simulacion' | 'leadtime'; error: string }>;
     /** La API corporativa dejó de responder y no se preguntó por el resto */
     caida: boolean;
-  };
-}
-
-/* ───────── El reporte como el Excel (REPORTE CHILE) ───────── */
-
-/** Una agenda en el reporte: sus días en las fechas de su tabla (null si no tiene ese día) */
-export interface AgendaExcel {
-  nombre: string;
-  servicio: string | null;
-  dias: (DiaSt | null)[];
-  error?: string;
-}
-
-/**
- * Las fechas de una tienda: la teórica (el picking del CD más la matriz, corrida
- * si cae en un inventario o un feriado) y la real (la del simulador).
- */
-export interface FechasTienda {
-  /** Con qué matriz se calculó: la base o un evento */
-  malla: string | null;
-  etiqueta: string | null;
-  transferencia: string | null;
-  recepcionTeorica: string | null;
-  /** Si la recepción cayó en un bloqueo y se corrió */
-  ajuste: { tipo: BloqueoSt['tipo']; desde: string; hasta: string; original: string } | null;
-  despachoTeorico: string | null;
-  despachoReal: string | null;
-  agendaReal: string | null;
-  /** Real menos teórica, en días (positivo: la real llega después) */
-  difReal: number | null;
-  /** De hoy a la fecha real, en días */
-  ltDias: number | null;
-  /** Por qué falta alguna de las dos */
-  avisoTeorica: string | null;
-  avisoReal: string | null;
-}
-
-export interface TiendaExcel {
-  codigo: string;
-  nombre: string;
-  pickingRt: AgendaExcel | null;
-  pickingDt: AgendaExcel | null;
-  recepcion: AgendaExcel;
-  /** Desde qué día se leyó su recepción */
-  recepcionDesde: string;
-  fechas: FechasTienda;
-}
-
-export type TablaExcel = 'pickingRt' | 'pickingDt' | 'recepcion';
-export type TotalesExcel = Record<TablaExcel, TotalDia[]>;
-
-export interface ReporteStExcel {
-  parametros: {
-    pais: string;
-    hoy: string;
-    /** Las fechas de cada tabla: el picking desde hoy, la recepción desde el primer día que se lee */
-    fechas: { picking: string[]; recepcion: string[]; cd: string[] };
-  };
-  malla: ReporteSt['malla'];
-  /** El picking del CD, y el primer día con picking abierto desde hoy (de ahí sale la fecha teórica) */
-  cd: { codigo: string; nombre: string; agenda: string; dias: (DiaSt | null)[]; pickingRef: string | null; error?: string } | null;
-  grupos: Array<{ nombre: string; tiendas: TiendaExcel[]; totales: TotalesExcel }>;
-  totales: TotalesExcel;
-  /** Lo que falta configurar para que el reporte salga entero */
-  pendiente: { pickingRt: number; pickingDt: number; lugar: number; cd: boolean };
-  cobertura: {
-    tiendas: number;
-    fallidas: Array<{ codigo: string; agenda: TablaExcel | 'cd' | 'simulacion'; error: string }>;
-    caida: boolean;
+    /** Cuántas tiendas usaron ids guardados y cuántas se consultaron */
+    idsGuardados: number;
+    idsConsultados: number;
   };
 }

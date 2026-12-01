@@ -1,0 +1,258 @@
+import { plano } from '../../nucleo/texto.js';
+import type {
+  BloqueoSt,
+  ConfiguracionSt,
+  GrupoCfgSt,
+  IdsAgendaSt,
+  SimulacionCfgSt,
+  TiendaCfgSt,
+} from './interfaces/reporte-st.interface.js';
+
+/*
+ * La configuración del Reporte ST sin base de datos ni Ripley: cómo se
+ * normaliza y comprueba (al guardar y al importar el Excel), cómo se pasa la
+ * de antes (con los ids elegidos en el panel) a la de ahora (con códigos y
+ * nombres, como el G12) y la firma de cada cosa cuyos ids se guardan.
+ */
+
+export const GRUPOS_MAXIMOS = 20;
+export const TIENDAS_MAXIMAS = 100;
+export const BLOQUEOS_MAXIMOS = 300;
+export const SEMANAS_POR_DEFECTO = 4;
+export const SEMANAS_MAXIMAS = 8;
+
+const CODIGO = /^\d{3,6}$/;
+const FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const configuracionVaciaSt = (): ConfiguracionSt => ({
+  version: 2,
+  grupoLeadtimeId: null,
+  semanas: SEMANAS_POR_DEFECTO,
+  simulacion: null,
+  bloqueos: [],
+  grupos: [],
+});
+
+const texto = (v: unknown, max = 160) =>
+  String(v ?? '')
+    .trim()
+    .slice(0, max);
+const codigo = (v: unknown) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\.0+$/, '');
+function entero(v: unknown, min: number, max: number): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= min && n <= max ? n : NaN;
+}
+
+/** Lo que llega (del panel o de un Excel), limpio y comprobado. Los errores dicen dónde */
+export function normalizarConfiguracionSt(entrada: unknown): { configuracion: ConfiguracionSt; errores: string[] } {
+  const e = (entrada ?? {}) as Record<string, unknown>;
+  const errores: string[] = [];
+
+  const semanas = entero(e.semanas ?? SEMANAS_POR_DEFECTO, 1, SEMANAS_MAXIMAS);
+  if (Number.isNaN(semanas)) errores.push(`Las semanas van de 1 a ${SEMANAS_MAXIMAS}.`);
+
+  const grupoLeadtimeId = texto(e.grupoLeadtimeId, 60) || null;
+  if (grupoLeadtimeId && !UUID.test(grupoLeadtimeId))
+    errores.push('El grupo de Lead time no es válido: elígelo de la lista.');
+
+  let simulacion: SimulacionCfgSt | null = null;
+  const s = e.simulacion as Record<string, unknown> | null | undefined;
+  if (s && (texto(s.sku) || texto(s.almacen))) {
+    simulacion = {
+      almacen: codigo(s.almacen),
+      sku: codigo(s.sku),
+      metodo: texto(s.metodo, 10).toUpperCase() || 'RT',
+      servicio: texto(s.servicio, 10).toUpperCase() || 'ST',
+      canal: texto(s.canal, 10).toUpperCase() || 'TVI',
+    };
+    if (!CODIGO.test(simulacion.almacen)) errores.push('Simulación: el almacén es su código, de 3 a 6 cifras (10095).');
+    if (!/^\d{4,20}$/.test(simulacion.sku)) errores.push('Simulación: el SKU son solo cifras.');
+  }
+
+  const grupos: GrupoCfgSt[] = [];
+  const nombres = new Set<string>();
+  const enGrupo = new Map<string, string>();
+  for (const [gi, gEntrada] of ((e.grupos as unknown[]) ?? []).entries()) {
+    const g = (gEntrada ?? {}) as Record<string, unknown>;
+    const nombre = texto(g.nombre, 80);
+    const donde = `Grupo ${gi + 1}${nombre ? ` (${nombre})` : ''}`;
+    if (!nombre) errores.push(`${donde}: falta el nombre.`);
+    else if (nombres.has(plano(nombre))) errores.push(`El grupo "${nombre}" está dos veces.`);
+    nombres.add(plano(nombre));
+    const desde = entero(g.recepcionDesde, 0, 30);
+    if (Number.isNaN(desde)) errores.push(`${donde}: la recepción se lee desde hoy + 0 a 30 días.`);
+
+    const tiendas: TiendaCfgSt[] = [];
+    for (const [ti, tEntrada] of ((g.tiendas as unknown[]) ?? []).entries()) {
+      const t = (tEntrada ?? {}) as Record<string, unknown>;
+      const tienda: TiendaCfgSt = {
+        codigo: codigo(t.codigo),
+        nombre: texto(t.nombre),
+        agendaRecepcion: texto(t.agendaRecepcion),
+        origen: codigo(t.origen),
+        agendaTransferencia: texto(t.agendaTransferencia),
+        region: texto(t.region, 120),
+        provincia: texto(t.provincia, 120),
+        distrito: texto(t.distrito, 120),
+        recepcionDesde: entero(t.recepcionDesde, 0, 30),
+      };
+      const dondeT = `${nombre || donde}, tienda ${tienda.codigo || ti + 1}`;
+      if (!CODIGO.test(tienda.codigo)) errores.push(`${dondeT}: el código son de 3 a 6 cifras.`);
+      if (!tienda.nombre) errores.push(`${dondeT}: falta el nombre.`);
+      if (!tienda.agendaRecepcion) errores.push(`${dondeT}: falta la agenda de recepción.`);
+      if (!CODIGO.test(tienda.origen))
+        errores.push(`${dondeT}: el origen de la transferencia es el código de la sucursal (10095).`);
+      if (!tienda.agendaTransferencia) errores.push(`${dondeT}: falta la agenda de transferencia.`);
+      if (tienda.distrito && !tienda.region) errores.push(`${dondeT}: con distrito hace falta la región.`);
+      if (Number.isNaN(tienda.recepcionDesde)) errores.push(`${dondeT}: la recepción se lee desde hoy + 0 a 30 días.`);
+      const otro = enGrupo.get(tienda.codigo);
+      if (otro !== undefined)
+        errores.push(`La tienda ${tienda.codigo} está en "${otro}" y en "${nombre}": solo puede estar en uno.`);
+      else enGrupo.set(tienda.codigo, nombre);
+      tiendas.push(tienda);
+    }
+    grupos.push({ nombre, recepcionDesde: Number.isNaN(desde) ? null : desde, tiendas });
+  }
+  if (grupos.length > GRUPOS_MAXIMOS) errores.push(`Son demasiados grupos: el máximo es ${GRUPOS_MAXIMOS}.`);
+  if (enGrupo.size > TIENDAS_MAXIMAS) errores.push(`Son demasiadas tiendas: el máximo es ${TIENDAS_MAXIMAS}.`);
+
+  const bloqueos: BloqueoSt[] = [];
+  for (const [bi, bEntrada] of ((e.bloqueos as unknown[]) ?? []).entries()) {
+    const b = (bEntrada ?? {}) as Record<string, unknown>;
+    const tipo = plano(b.tipo) === 'feriado' ? 'feriado' : plano(b.tipo) === 'inventario' ? 'inventario' : null;
+    const bloqueo: BloqueoSt = {
+      codigo: codigo(b.codigo),
+      tipo: tipo ?? 'inventario',
+      desde: texto(b.desde, 10),
+      hasta: texto(b.hasta, 10),
+      nota: texto(b.nota, 120) || null,
+    };
+    const donde = `Inventarios y feriados, fila ${bi + 1}`;
+    if (!CODIGO.test(bloqueo.codigo)) errores.push(`${donde}: el código de la tienda son de 3 a 6 cifras.`);
+    if (!tipo) errores.push(`${donde}: el tipo es "inventario" o "feriado".`);
+    if (!FECHA.test(bloqueo.desde) || !FECHA.test(bloqueo.hasta))
+      errores.push(`${donde}: las fechas van como AAAA-MM-DD.`);
+    else if (bloqueo.hasta < bloqueo.desde) errores.push(`${donde}: termina antes de empezar.`);
+    bloqueos.push(bloqueo);
+  }
+  if (bloqueos.length > BLOQUEOS_MAXIMOS)
+    errores.push(`Son demasiados inventarios y feriados: el máximo es ${BLOQUEOS_MAXIMOS}.`);
+
+  return {
+    configuracion: {
+      version: 2,
+      grupoLeadtimeId,
+      semanas: Number.isNaN(semanas) ? SEMANAS_POR_DEFECTO : (semanas ?? SEMANAS_POR_DEFECTO),
+      simulacion,
+      bloqueos,
+      grupos,
+    },
+    errores,
+  };
+}
+
+/* ───────── Las firmas: con qué se buscan los ids de cada cosa ───────── */
+
+export const firmaRecepcion = (t: Pick<TiendaCfgSt, 'codigo' | 'agendaRecepcion'>) =>
+  `recepcion|${t.codigo}|${plano(t.agendaRecepcion)}`;
+export const firmaTransferencia = (t: Pick<TiendaCfgSt, 'codigo' | 'origen' | 'agendaTransferencia'>) =>
+  `transferencia|${t.origen}|${t.codigo}|${plano(t.agendaTransferencia)}`;
+export const firmaSimulacion = (
+  t: Pick<TiendaCfgSt, 'codigo' | 'region' | 'provincia' | 'distrito'>,
+  almacen: string,
+) => `simulacion|${t.codigo}|${plano(t.region)}|${plano(t.provincia)}|${plano(t.distrito)}|${almacen}`;
+
+/* ───────── La configuración de antes (ids elegidos en el panel) ───────── */
+
+interface AgendaV1 {
+  scheduleId: string;
+  capacityId: string;
+  nombre: string;
+  servicio?: string | null;
+  origen?: { code: string | null; nombre: string } | null;
+  destino?: { code: string | null; nombre: string };
+}
+interface TiendaV1 {
+  codigo: string;
+  nombre: string;
+  recepcion: AgendaV1;
+  transferencia: AgendaV1;
+  lugar?: { region: string; comuna: string } | null;
+  recepcionDesde?: number | null;
+}
+interface ConfiguracionV1 {
+  grupos?: Array<{ nombre: string; recepcionDesde?: number | null; tiendas: TiendaV1[] }>;
+  cd?: { codigo: string } | null;
+  simulacion?: { sku: string; metodo: string; servicio: string; canal?: string } | null;
+  bloqueos?: BloqueoSt[];
+}
+
+/**
+ * La configuración guardada, en la forma de ahora. La de antes (el panel de
+ * prueba elegía las agendas y guardaba sus ids) se pasa a códigos y nombres, y
+ * sus ids salen como semillas: la primera actualización los guarda en `st_ids`
+ * sin volver a buscarlos.
+ */
+export function aConfiguracionActual(guardada: unknown): {
+  configuracion: ConfiguracionSt;
+  semillas: Map<string, IdsAgendaSt>;
+} {
+  const semillas = new Map<string, IdsAgendaSt>();
+  if (!guardada) return { configuracion: configuracionVaciaSt(), semillas };
+  if ((guardada as { version?: number }).version === 2) return { configuracion: guardada as ConfiguracionSt, semillas };
+
+  const v1 = guardada as ConfiguracionV1;
+  const grupos: GrupoCfgSt[] = (v1.grupos ?? []).map((g) => ({
+    nombre: g.nombre,
+    recepcionDesde: g.recepcionDesde ?? null,
+    tiendas: g.tiendas.map((t) => {
+      const tienda: TiendaCfgSt = {
+        codigo: t.codigo,
+        nombre: t.nombre,
+        agendaRecepcion: t.recepcion.nombre,
+        origen: t.transferencia.origen?.code ?? v1.cd?.codigo ?? '',
+        agendaTransferencia: t.transferencia.nombre,
+        region: t.lugar?.region ?? '',
+        provincia: '',
+        distrito: t.lugar?.comuna ?? '',
+        recepcionDesde: t.recepcionDesde ?? null,
+      };
+      const agenda = (a: AgendaV1): IdsAgendaSt => ({
+        scheduleId: a.scheduleId,
+        capacityId: a.capacityId,
+        nombre: a.nombre,
+        servicio: a.servicio ?? null,
+        ...(a.origen !== undefined ? { origen: a.origen } : {}),
+        ...(a.destino ? { destino: a.destino } : {}),
+      });
+      semillas.set(firmaRecepcion(tienda), agenda(t.recepcion));
+      if (tienda.origen) semillas.set(firmaTransferencia(tienda), agenda(t.transferencia));
+      return tienda;
+    }),
+  }));
+  return {
+    configuracion: {
+      version: 2,
+      grupoLeadtimeId: null,
+      semanas: SEMANAS_POR_DEFECTO,
+      simulacion:
+        v1.simulacion && v1.cd
+          ? {
+              almacen: v1.cd.codigo,
+              sku: v1.simulacion.sku,
+              metodo: v1.simulacion.metodo,
+              servicio: v1.simulacion.servicio,
+              canal: v1.simulacion.canal ?? 'TVI',
+            }
+          : null,
+      bloqueos: v1.bloqueos ?? [],
+      grupos,
+    },
+    semillas,
+  };
+}
