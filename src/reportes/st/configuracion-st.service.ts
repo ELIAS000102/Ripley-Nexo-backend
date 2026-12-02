@@ -6,6 +6,8 @@ import { GruposLeadtimeService } from '../../lead_time/grupos.service.js';
 import { ConfiguracionReportesService } from '../comun/configuracion-reportes.service.js';
 import {
   aConfiguracionActual,
+  esCodigoDistrito,
+  firmaPicking,
   firmaRecepcion,
   firmaSimulacion,
   firmaTransferencia,
@@ -155,8 +157,13 @@ function resumenIds(c: ConfiguracionSt, ids: Map<string, unknown>) {
   const conIds = tiendas.filter(
     (t) =>
       ids.has(firmaRecepcion(t)) &&
-      ids.has(firmaTransferencia(t)) &&
-      (!c.simulacion || !t.distrito || ids.has(firmaSimulacion(t, c.simulacion.almacen))),
+      (!t.agendaTransferencia || ids.has(firmaTransferencia(t))) &&
+      (!t.agendaRt || ids.has(firmaPicking(t.codigo, 'RT', t.agendaRt))) &&
+      (!t.agendaDt || ids.has(firmaPicking(t.codigo, 'DT', t.agendaDt))) &&
+      (!c.simulacion ||
+        !t.distrito ||
+        (!t.region && !esCodigoDistrito(t.distrito)) ||
+        ids.has(firmaSimulacion(t, c.simulacion.almacen))),
   ).length;
   return { tiendas: tiendas.length, conIds, porConsultar: tiendas.length - conIds };
 }

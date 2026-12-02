@@ -13,11 +13,20 @@ import { RecepcionService } from '../../agendas/recepcion/recepcion.service.js';
 import { TransferenciaAgendasService } from '../../agendas/transferencia/transferencia-agendas.service.js';
 import { SimulacionService } from '../../simulacion/simulacion.service.js';
 import type { Comuna, RegionDetalle } from '../../simulacion/interfaces/simulacion.interface.js';
-import { firmaRecepcion, firmaSimulacion, firmaTransferencia } from './configuracion-st.js';
+import { PickingService } from '../../agendas/picking/picking.service.js';
+import {
+  esCodigoDistrito,
+  firmaPicking,
+  firmaRecepcion,
+  firmaSimulacion,
+  firmaTransferencia,
+} from './configuracion-st.js';
 import { DatosStService, type FilaIdsSt } from './datos-st.service.js';
 import type {
+  AgendaReporte,
   BloqueoSt,
   ConfiguracionSt,
+  DiaSt,
   EventoDeTienda,
   FechasTienda,
   IdsAgendaSt,
@@ -101,6 +110,7 @@ export class ReporteStService {
     private readonly transferencias: TransferenciaAgendasService,
     private readonly simulacion: SimulacionService,
     private readonly datos: DatosStService,
+    private readonly pickings: PickingService,
   ) {}
 
   async generar(p: PedidoReporteSt): Promise<ReporteSt> {
@@ -160,7 +170,7 @@ export class ReporteStService {
       if (parar) return;
       const resolver = async (
         firma: string,
-        tipo: 'recepcion' | 'transferencia',
+        tipo: 'recepcion' | 'transferencia' | 'picking',
         fn: () => Promise<IdsAgendaSt>,
       ): Promise<IdsAgendaSt | string> => {
         if (caida) return 'No se consultó: la API corporativa dejó de responder.';
@@ -175,29 +185,71 @@ export class ReporteStService {
           return mensaje;
         }
       };
-      const [idsRec, idsTra] = await Promise.all([
+      // La transferencia y los pickings son opcionales: sin agenda no se leen (null)
+      const [idsRec, idsTra, idsRt, idsDt] = await Promise.all([
         resolver(firmaRecepcion(t), 'recepcion', () => this.agendaDeRecepcion(pais, t)),
-        resolver(firmaTransferencia(t), 'transferencia', () => this.agendaDeTransferencia(pais, t)),
+        t.agendaTransferencia
+          ? resolver(firmaTransferencia(t), 'transferencia', () => this.agendaDeTransferencia(pais, t))
+          : null,
+        t.agendaRt
+          ? resolver(firmaPicking(t.codigo, 'RT', t.agendaRt), 'picking', () =>
+              this.agendaDePicking(pais, t.codigo, 'RT', t.agendaRt),
+            )
+          : null,
+        t.agendaDt
+          ? resolver(firmaPicking(t.codigo, 'DT', t.agendaDt), 'picking', () =>
+              this.agendaDePicking(pais, t.codigo, 'DT', t.agendaDt),
+            )
+          : null,
       ]);
-      const [recepciones, transferencias] = await Promise.all([
+      const leerPicking = (ids: IdsAgendaSt | string | null, servicio: string) =>
+        ids === null
+          ? null
+          : typeof ids === 'string'
+            ? ids
+            : leer(`picking ${servicio} de ${t.codigo}`, () =>
+                this.catalogos.capacidadesDePicking(ids.scheduleId, pais, isoToRipleyDate(hoy)),
+              );
+      const [recepciones, transferencias, pickingRt, pickingDt] = await Promise.all([
         typeof idsRec === 'string'
           ? idsRec
           : leer(`recepción de ${t.codigo}`, () =>
               this.catalogos.capacidadesDeRecepcion(idsRec.capacityId, pais, isoToRipleyDate(hoy)),
             ),
-        typeof idsTra === 'string'
-          ? idsTra
-          : leer(`transferencia de ${t.codigo}`, () =>
-              this.catalogos.capacidadesDeTransferencia(
-                idsTra.capacityId,
-                pais,
-                isoToRipleyDate(sumarDias(hoy, -MARGEN_TRANSFERENCIAS)),
+        idsTra === null
+          ? []
+          : typeof idsTra === 'string'
+            ? idsTra
+            : leer(`transferencia de ${t.codigo}`, () =>
+                this.catalogos.capacidadesDeTransferencia(
+                  idsTra.capacityId,
+                  pais,
+                  isoToRipleyDate(sumarDias(hoy, -MARGEN_TRANSFERENCIAS)),
+                ),
               ),
-            ),
+        leerPicking(idsRt, 'RT'),
+        leerPicking(idsDt, 'DT'),
       ]);
       if (typeof recepciones === 'string') fallidas.push({ codigo: t.codigo, agenda: 'recepcion', error: recepciones });
       if (typeof transferencias === 'string')
         fallidas.push({ codigo: t.codigo, agenda: 'transferencia', error: transferencias });
+      if (typeof pickingRt === 'string') fallidas.push({ codigo: t.codigo, agenda: 'pickingRt', error: pickingRt });
+      if (typeof pickingDt === 'string') fallidas.push({ codigo: t.codigo, agenda: 'pickingDt', error: pickingDt });
+      /** Un picking en las fechas del reporte; null si la tienda no lo tiene */
+      const picking = (
+        ids: IdsAgendaSt | string | null,
+        dias: CapacityByDay[] | string | null,
+        nombre: string,
+      ): AgendaReporte<DiaSt> | null => {
+        if (ids === null) return null;
+        const porDia = porFecha(typeof dias === 'string' || !dias ? [] : dias);
+        return {
+          nombre: typeof ids === 'string' ? nombre : ids.nombre,
+          servicio: typeof ids === 'string' ? null : ids.servicio,
+          dias: fechas.map((f) => porDia.get(f) ?? null),
+          ...(typeof dias === 'string' ? { error: dias } : {}),
+        };
+      };
 
       const mallaTienda = mallas.valle.get(t.codigo) ?? null;
       const { mallaEn, mallaDeRecepcion, candidatas } = mallasDeTienda(
@@ -235,6 +287,8 @@ export class ReporteStService {
           dias: cruce.recepcion,
           ...(typeof recepciones === 'string' ? { error: recepciones } : {}),
         },
+        pickingRt: picking(idsRt, pickingRt, t.agendaRt),
+        pickingDt: picking(idsDt, pickingDt, t.agendaDt),
         transferencia: {
           nombre: agendaTra?.nombre ?? t.agendaTransferencia,
           servicio: agendaTra?.servicio ?? null,
@@ -266,6 +320,14 @@ export class ReporteStService {
         fechas,
         tiendas.map((t) => t.transferencia.dias),
       ),
+      pickingRt: totalizar(
+        fechas,
+        tiendas.map((t) => t.pickingRt?.dias ?? []),
+      ),
+      pickingDt: totalizar(
+        fechas,
+        tiendas.map((t) => t.pickingDt?.dias ?? []),
+      ),
     });
     const grupos = c.grupos.map((g) => {
       const tiendas = g.tiendas.map((t) => porTienda.get(t.codigo)).filter((t): t is TiendaReporte => !!t);
@@ -287,13 +349,39 @@ export class ReporteStService {
 
   private async agendaDeRecepcion(pais: string, t: TiendaCfgSt): Promise<IdsAgendaSt> {
     const agendas = await this.recepciones.listarAgendasPorOficina(t.codigo, pais);
-    const a = agendas.find((x) => plano(x.nombre) === plano(t.agendaRecepcion));
+    const a = elegir(agendas, t.agendaRecepcion, 'ST');
     if (!a)
       throw new Error(
         `La oficina ${t.codigo} no tiene la agenda de recepción "${t.agendaRecepcion}".${hayNombres(agendas.map((x) => x.nombre))}`,
       );
     if (!a.capacityId) throw new Error(`La agenda de recepción "${a.nombre}" no tiene capacidad creada en Ripley.`);
     return { scheduleId: a.scheduleId, capacityId: a.capacityId, nombre: a.nombre, servicio: a.typeOfService ?? null };
+  }
+
+  /**
+   * Una agenda de picking de la tienda por su nombre y su servicio: en Ripley
+   * la de RT y la de DT suelen llamarse igual (el nombre de la tienda).
+   */
+  private async agendaDePicking(
+    pais: string,
+    codigo: string,
+    servicio: 'RT' | 'DT',
+    nombre: string,
+  ): Promise<IdsAgendaSt> {
+    const agendas = (await this.pickings.listarAgendasPorOficina(codigo, pais)).filter(
+      (x) => (x.typeOfService ?? '').toUpperCase() === servicio,
+    );
+    const a = elegir(agendas, nombre, servicio);
+    if (!a)
+      throw new Error(
+        `El almacén ${codigo} no tiene la agenda de picking ${servicio} "${nombre}".${hayNombres(agendas.map((x) => x.nombre))}`,
+      );
+    return {
+      scheduleId: a.scheduleId,
+      capacityId: a.scheduleId,
+      nombre: a.nombre,
+      servicio: a.typeOfService ?? servicio,
+    };
   }
 
   private async agendaDeTransferencia(pais: string, t: TiendaCfgSt): Promise<IdsAgendaSt> {
@@ -344,14 +432,18 @@ export class ReporteStService {
     return async (t: TiendaCfgSt): Promise<Real> => {
       if (!sim)
         return { fecha: null, agenda: null, error: 'Falta configurar la simulación (almacén y SKU).', pendiente: true };
-      if (!t.region || !t.distrito)
+      if (!t.distrito || (!t.region && !esCodigoDistrito(t.distrito)))
         return { fecha: null, agenda: null, error: 'Falta la región y el distrito de la tienda.', pendiente: true };
       try {
         const { ids } = await idsDe<IdsSimulacionSt>(firmaSimulacion(t, sim.almacen), 'simulacion', async () => {
           lista ??= this.simulacion.listarRegiones(pais);
-          const r = (await lista).find((x) => plano(x.nombre) === plano(t.region));
-          if (!r) throw new Error(`No hay ninguna región "${t.region}" en Ripley.`);
-          const comuna = comunaDe(await region(r.id), t.distrito, t.provincia);
+          const { r, comuna } = esCodigoDistrito(t.distrito)
+            ? await this.porCodigoDeDistrito(await lista, t.distrito, region)
+            : await (async () => {
+                const r = (await lista!).find((x) => plano(x.nombre) === plano(t.region));
+                if (!r) throw new Error(`No hay ninguna región "${t.region}" en Ripley.`);
+                return { r, comuna: comunaDe(await region(r.id), t.distrito, t.provincia) };
+              })();
           almacen ??= this.catalogos.oficinaExacta(sim.almacen, pais, 'almacen').then((o) => {
             if (!o) throw new Error(`No existe el almacén ${sim.almacen}.`);
             return { id: o.id, code: o.code };
@@ -406,6 +498,32 @@ export class ReporteStService {
         return { fecha: null, agenda: null, error: (e as Error).message };
       }
     };
+  }
+
+  /**
+   * Un distrito por su código (el IDENTIFIER del Excel, "08314"): se busca en
+   * las regiones, primero en la que empieza igual. Es una vez por tienda: luego
+   * sus ids quedan guardados.
+   */
+  private async porCodigoDeDistrito(
+    regiones: Array<{ id: string; nombre: string; code?: string }>,
+    codigo: string,
+    region: (id: string) => Promise<RegionDetalle>,
+  ) {
+    const prefijo = String(Number(codigo.slice(0, codigo.length - 3)));
+    const orden = [...regiones].sort(
+      (a, b) => Number(String(Number(b.code)) === prefijo) - Number(String(Number(a.code)) === prefijo),
+    );
+    for (const r of orden) {
+      const detalle = await region(r.id);
+      for (const p of detalle.provinces ?? []) {
+        const comuna = (p.communes ?? []).find(
+          (c) => c.identifier === codigo || c.code === codigo || c.code === String(Number(codigo)),
+        );
+        if (comuna) return { r, comuna };
+      }
+    }
+    throw new Error(`No hay ningún distrito con el código ${codigo} en Ripley.`);
   }
 
   // ───────── Lead time: la malla y la fecha teórica ─────────
@@ -511,6 +629,21 @@ export class ReporteStService {
       };
     }
   }
+}
+
+/**
+ * La agenda de ese nombre. Si hay varias que se llaman igual (en Ripley la ST
+ * y la SE, o la RT y la DT, llevan el nombre de la tienda), la de ese servicio.
+ */
+function elegir<A extends { nombre: string; typeOfService?: string | null }>(
+  agendas: A[],
+  nombre: string,
+  servicio: string,
+): A | undefined {
+  const mismas = agendas.filter((x) => plano(x.nombre) === plano(nombre));
+  return mismas.length > 1
+    ? (mismas.find((x) => (x.typeOfService ?? '').toUpperCase() === servicio) ?? mismas[0])
+    : mismas[0];
 }
 
 /** Los nombres que sí hay, para decirlos en el error (como mucho seis) */

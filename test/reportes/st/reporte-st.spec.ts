@@ -8,6 +8,7 @@ import type { FechasDeCodigo, GruposLeadtimeService } from '../../../src/lead_ti
 import type { TiendaMalla } from '../../../src/lead_time/matrices/interfaces/matriz.interface.js';
 import type { RecepcionService } from '../../../src/agendas/recepcion/recepcion.service.js';
 import type { TransferenciaAgendasService } from '../../../src/agendas/transferencia/transferencia-agendas.service.js';
+import type { PickingService } from '../../../src/agendas/picking/picking.service.js';
 import type {
   ConfiguracionSt,
   MallaDeTienda,
@@ -220,6 +221,8 @@ const tiendaCfg = (codigo: string, extra: Partial<TiendaCfgSt> = {}): TiendaCfgS
   agendaRecepcion: `Recepción ${codigo}`,
   origen: '10095',
   agendaTransferencia: `CD a ${codigo}`,
+  agendaRt: '',
+  agendaDt: '',
   region: 'Magallanes',
   provincia: '',
   distrito: 'Punta Arenas',
@@ -302,6 +305,8 @@ describe('La configuración, con códigos y nombres como el G12', () => {
       agendaRecepcion: 'Recepción PA',
       origen: '10095',
       agendaTransferencia: 'CD a PA',
+      agendaRt: '',
+      agendaDt: '',
       region: 'Magallanes',
       provincia: '',
       distrito: 'Punta Arenas',
@@ -439,6 +444,9 @@ describe('El reporte', () => {
       ),
       capacidadesDeTransferencia: vi.fn(async () => ({ capacityByDayArray: [dia('2026-10-15', 200, 20)] })),
       oficinaExacta: vi.fn(async (code: string) => ({ id: `of-${code}`, code })),
+      capacidadesDePicking: vi.fn(async (id: string) => ({
+        capacityByDayArray: id.startsWith('rt-') ? [dia('2026-10-12', 40, 10), dia('2026-10-13', 40, 40)] : [],
+      })),
     };
     const matrices = {
       baseVigente: async () => ({
@@ -510,6 +518,12 @@ describe('El reporte', () => {
           })),
       ),
     };
+    const pickings = {
+      listarAgendasPorOficina: vi.fn(async (codigo: string) => [
+        { scheduleId: `rt-${codigo}`, nombre: `Tienda ${codigo}`, typeOfService: 'RT' },
+        { scheduleId: `dt-${codigo}`, nombre: `Tienda ${codigo}`, typeOfService: 'DT' },
+      ]),
+    };
     const datos = {
       cargarIds: vi.fn(async () => opciones.guardados ?? new Map()),
       guardarIds: vi.fn(async () => undefined),
@@ -522,8 +536,9 @@ describe('El reporte', () => {
       transferencias as unknown as TransferenciaAgendasService,
       simulacion as unknown as SimulacionService,
       datos as unknown as DatosStService,
+      pickings as unknown as PickingService,
     );
-    return { servicio, catalogos, recepciones, transferencias, simulacion, datos };
+    return { servicio, catalogos, recepciones, transferencias, simulacion, datos, pickings };
   }
   const configuracion = (extra: Partial<ConfiguracionSt> = {}): ConfiguracionSt => ({
     version: 2,
@@ -677,5 +692,61 @@ describe('El reporte', () => {
     // Solo el primer lote, de tres tiendas, llega a pedir la recepción
     expect(m.catalogos.capacidadesDeRecepcion).toHaveBeenCalledTimes(3);
     expect(r.grupos[0].tiendas[4].recepcion.error).toMatch(/No se consultó/);
+  });
+
+  it('lee el picking RT y DT por nombre y servicio (se llaman igual que la tienda) y los suma por grupo', async () => {
+    const m = montar();
+    const tienda = tiendaCfg('10096', {
+      nombre: 'Punta Arenas',
+      agendaRt: 'Tienda 10096',
+      agendaDt: 'Tienda 10096',
+      agendaTransferencia: '',
+    });
+    const r = await m.servicio.generar({
+      pais: 'CL',
+      configuracion: configuracion({ grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }] }),
+      hoy: HOY,
+    });
+    const t = r.grupos[0].tiendas[0];
+    expect(m.catalogos.capacidadesDePicking).toHaveBeenCalledWith('rt-10096', 'CL', '12-10-2026');
+    expect(m.catalogos.capacidadesDePicking).toHaveBeenCalledWith('dt-10096', 'CL', '12-10-2026');
+    expect(t.pickingRt?.servicio).toBe('RT');
+    expect(t.pickingRt?.dias.slice(0, 2)).toMatchObject([
+      { fecha: '2026-10-12', utilizado: 10, asignado: 40 },
+      { fecha: '2026-10-13', porcentaje: 100 },
+    ]);
+    expect(t.pickingDt?.dias.every((d) => d === null)).toBe(true);
+    expect(r.totales.pickingRt[0]).toMatchObject({ asignado: 40, utilizado: 10, abiertas: 1 });
+    // Sin agenda de transferencia no se lee: sale vacía y no cuenta como fallo
+    expect(m.transferencias.listarAgendas).not.toHaveBeenCalled();
+    expect(t.transferencia.dias.every((d) => d === null)).toBe(true);
+    expect(r.cobertura.fallidas).toEqual([]);
+  });
+
+  it('el distrito puede ir con su código (el IDENTIFIER del Excel): no hace falta la región', async () => {
+    const m = montar();
+    m.simulacion.regionDetalle.mockResolvedValue({
+      id: 'r-12',
+      name: 'Magallanes',
+      provinces: [
+        { name: 'Magallanes', communes: [{ id: 'c-pa', name: 'Punta Arenas', code: '12101', identifier: '12101' }] },
+      ],
+    } as never);
+    m.simulacion.listarRegiones.mockResolvedValue([
+      { id: 'r-8', nombre: 'Biobío', code: '8' },
+      { id: 'r-12', nombre: 'Magallanes', code: '12' },
+    ] as never);
+    const tienda = tiendaCfg('10096', { region: '', distrito: '12101' });
+    const r = await m.servicio.generar({
+      pais: 'CL',
+      configuracion: configuracion({ grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }] }),
+      hoy: HOY,
+    });
+    // Se busca primero en la región que empieza igual (la 12)
+    expect(m.simulacion.regionDetalle).toHaveBeenCalledTimes(1);
+    expect(r.grupos[0].tiendas[0].fechas.despachoReal).toBe('2026-11-04');
+    expect(m.simulacion.simularResuelto).toHaveBeenCalledWith(
+      expect.objectContaining({ comuna: expect.objectContaining({ id: 'c-pa' }) }),
+    );
   });
 });

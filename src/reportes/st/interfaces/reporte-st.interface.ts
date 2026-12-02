@@ -2,6 +2,8 @@ import type { Dia, ParMalla } from '../../../lead_time/matrices/interfaces/matri
 
 /** Las dos agendas que se cruzan por cada tienda */
 export type Vista = 'recepcion' | 'transferencia';
+/** Las cuatro agendas de una tienda: las dos que se cruzan con la malla y sus dos pickings */
+export type TablaSt = Vista | 'pickingRt' | 'pickingDt';
 
 /* ───────── La configuración (como el G12: con códigos y nombres, los ids aparte) ───────── */
 
@@ -16,9 +18,16 @@ export interface TiendaCfgSt {
   agendaRecepcion: string;
   /** El código de la sucursal de stock de la que sale la transferencia (10095) */
   origen: string;
-  /** El nombre de la agenda de transferencia que llega a la tienda */
+  /** El nombre de la agenda de transferencia que llega a la tienda ("": no se lee) */
   agendaTransferencia: string;
-  /** Dónde está, para el simulador: los nombres de Ripley ("" si falta) */
+  /** Los nombres de sus agendas de picking de retiro en tienda y de despacho ("": no tiene) */
+  agendaRt: string;
+  agendaDt: string;
+  /**
+   * Dónde está, para el simulador: los nombres de Ripley ("" si falta). El
+   * distrito puede ser su código (el IDENTIFIER del Excel, "08314"): entonces
+   * no hace falta la región.
+   */
   region: string;
   provincia: string;
   distrito: string;
@@ -64,7 +73,7 @@ export interface ConfiguracionSt {
 
 /* ───────── Los ids de Ripley guardados (st_ids) ───────── */
 
-export type TipoIdsSt = 'recepcion' | 'transferencia' | 'simulacion';
+export type TipoIdsSt = 'recepcion' | 'transferencia' | 'picking' | 'simulacion';
 
 export interface IdsAgendaSt {
   scheduleId: string;
@@ -186,7 +195,11 @@ export interface TiendaReporte {
   origen: LadoSt | null;
   destino: LadoSt;
   recepcion: AgendaReporte<DiaRecepcionSt>;
+  /** Sin agenda de transferencia configurada sale con el nombre vacío y sin días */
   transferencia: AgendaReporte<DiaTransferenciaSt>;
+  /** Sus pickings de retiro en tienda (RT) y de despacho (DT); `null` si no los tiene */
+  pickingRt: AgendaReporte<DiaSt> | null;
+  pickingDt: AgendaReporte<DiaSt> | null;
   /** Desde qué día se enseña su recepción en la vista resumida */
   recepcionDesde: string;
   fechas: FechasTienda;
@@ -203,7 +216,7 @@ export interface TotalDia {
   abiertas: number;
 }
 
-export type TotalesSt = Record<Vista, TotalDia[]>;
+export type TotalesSt = Record<TablaSt, TotalDia[]>;
 
 export interface InfoMallaSt {
   cargada: boolean;
@@ -227,7 +240,7 @@ export interface ReporteSt {
   totales: TotalesSt;
   cobertura: {
     tiendas: number;
-    fallidas: Array<{ codigo: string; agenda: Vista | 'simulacion' | 'leadtime'; error: string }>;
+    fallidas: Array<{ codigo: string; agenda: TablaSt | 'simulacion' | 'leadtime'; error: string }>;
     /** La API corporativa dejó de responder y no se preguntó por el resto */
     caida: boolean;
     /** Cuántas tiendas usaron ids guardados y cuántas se consultaron */

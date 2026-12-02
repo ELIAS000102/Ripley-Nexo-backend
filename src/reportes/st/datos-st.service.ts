@@ -225,19 +225,17 @@ export class DatosStService {
   // ───────── El reporte de cada país ─────────
 
   async guardarReporte(pais: string, r: ReporteSt): Promise<void> {
-    const { error } = await this.supabase.admin
-      .from('st_reportes')
-      .upsert(
-        {
-          pais,
-          generado: r.generado,
-          hoy: r.parametros.hoy,
-          usuario_email: r.usuarioEmail,
-          actualizacion_id: r.actualizacionId,
-          reporte: r,
-        },
-        { onConflict: 'pais' },
-      );
+    const { error } = await this.supabase.admin.from('st_reportes').upsert(
+      {
+        pais,
+        generado: r.generado,
+        hoy: r.parametros.hoy,
+        usuario_email: r.usuarioEmail,
+        actualizacion_id: r.actualizacionId,
+        reporte: r,
+      },
+      { onConflict: 'pais' },
+    );
     if (error) falloSupabase(this.logger, error, 'guardar el Reporte ST');
   }
 

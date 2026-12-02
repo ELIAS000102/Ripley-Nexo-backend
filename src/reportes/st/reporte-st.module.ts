@@ -5,6 +5,7 @@ import { ReportesComunModule } from '../comun/reportes-comun.module.js';
 import { SimulacionModule } from '../../simulacion/simulacion.module.js';
 import { RecepcionModule } from '../../agendas/recepcion/recepcion.module.js';
 import { TransferenciaAgendasModule } from '../../agendas/transferencia/transferencia-agendas.module.js';
+import { PickingModule } from '../../agendas/picking/picking.module.js';
 import { ActualizadorStService } from './actualizador-st.service.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
 import { DatosStService } from './datos-st.service.js';
@@ -24,6 +25,7 @@ import { ReporteStService } from './reporte-st.service.js';
     SimulacionModule,
     RecepcionModule,
     TransferenciaAgendasModule,
+    PickingModule,
   ],
   controllers: [ReporteStController],
   providers: [ReporteStService, ConfiguracionStService, DatosStService, ActualizadorStService],

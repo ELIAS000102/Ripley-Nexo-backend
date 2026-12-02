@@ -96,6 +96,8 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
         agendaRecepcion: texto(t.agendaRecepcion),
         origen: codigo(t.origen),
         agendaTransferencia: texto(t.agendaTransferencia),
+        agendaRt: texto(t.agendaRt),
+        agendaDt: texto(t.agendaDt),
         region: texto(t.region, 120),
         provincia: texto(t.provincia, 120),
         distrito: texto(t.distrito, 120),
@@ -105,10 +107,11 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
       if (!CODIGO.test(tienda.codigo)) errores.push(`${dondeT}: el código son de 3 a 6 cifras.`);
       if (!tienda.nombre) errores.push(`${dondeT}: falta el nombre.`);
       if (!tienda.agendaRecepcion) errores.push(`${dondeT}: falta la agenda de recepción.`);
-      if (!CODIGO.test(tienda.origen))
+      // La transferencia es opcional; con agenda, hace falta de dónde sale
+      if (tienda.agendaTransferencia && !CODIGO.test(tienda.origen))
         errores.push(`${dondeT}: el origen de la transferencia es el código de la sucursal (10095).`);
-      if (!tienda.agendaTransferencia) errores.push(`${dondeT}: falta la agenda de transferencia.`);
-      if (tienda.distrito && !tienda.region) errores.push(`${dondeT}: con distrito hace falta la región.`);
+      if (tienda.distrito && !tienda.region && !esCodigoDistrito(tienda.distrito))
+        errores.push(`${dondeT}: con el nombre del distrito hace falta la región (o escribe su código, como 08314).`);
       if (Number.isNaN(tienda.recepcionDesde)) errores.push(`${dondeT}: la recepción se lee desde hoy + 0 a 30 días.`);
       const otro = enGrupo.get(tienda.codigo);
       if (otro !== undefined)
@@ -160,6 +163,11 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
 
 export const firmaRecepcion = (t: Pick<TiendaCfgSt, 'codigo' | 'agendaRecepcion'>) =>
   `recepcion|${t.codigo}|${plano(t.agendaRecepcion)}`;
+/** El distrito escrito como su código de Ripley (el IDENTIFIER del Excel): "08314" */
+export const esCodigoDistrito = (distrito: string) => /^\d{4,6}$/.test(distrito.trim());
+
+export const firmaPicking = (codigo: string, servicio: 'RT' | 'DT', agenda: string) =>
+  `picking|${servicio}|${codigo}|${plano(agenda)}`;
 export const firmaTransferencia = (t: Pick<TiendaCfgSt, 'codigo' | 'origen' | 'agendaTransferencia'>) =>
   `transferencia|${t.origen}|${t.codigo}|${plano(t.agendaTransferencia)}`;
 export const firmaSimulacion = (
@@ -217,6 +225,8 @@ export function aConfiguracionActual(guardada: unknown): {
         agendaRecepcion: t.recepcion.nombre,
         origen: t.transferencia.origen?.code ?? v1.cd?.codigo ?? '',
         agendaTransferencia: t.transferencia.nombre,
+        agendaRt: '',
+        agendaDt: '',
         region: t.lugar?.region ?? '',
         provincia: '',
         distrito: t.lugar?.comuna ?? '',
