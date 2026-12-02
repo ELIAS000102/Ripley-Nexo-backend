@@ -17,6 +17,8 @@ import { ReporteStService } from './reporte-st.service.js';
  * malla y la fecha teórica de Lead time, y la fecha real del simulador. Se
  * actualiza en segundo plano y se guarda para todo el equipo, como el G12.
  */
+import { PickingStService } from './picking-st.service.js';
+
 @Module({
   imports: [
     RipleyModule,
@@ -28,6 +30,6 @@ import { ReporteStService } from './reporte-st.service.js';
     PickingModule,
   ],
   controllers: [ReporteStController],
-  providers: [ReporteStService, ConfiguracionStService, DatosStService, ActualizadorStService],
+  providers: [ReporteStService, ConfiguracionStService, DatosStService, ActualizadorStService, PickingStService],
 })
 export class ReporteStModule {}

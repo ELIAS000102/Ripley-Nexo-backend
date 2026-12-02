@@ -283,6 +283,11 @@ export interface ReporteSt {
   };
   /** Cuándo se guardó (la versión que ven los paneles), sea cual sea la parte que se actualizó */
   generado: string;
+  /**
+   * El último cambio de días de RT o DT hecho desde el reporte, después de la
+   * última actualización (que lo borra: lee lo que hay en Ripley).
+   */
+  editado?: { en: string; por: string | null; tabla: TablaPickingSt; dias: number } | null;
   usuarioEmail: string | null;
   actualizacionId: string | null;
   malla: InfoMallaSt;

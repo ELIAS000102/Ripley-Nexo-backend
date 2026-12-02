@@ -23,6 +23,7 @@ import { hoyEnPais } from '../../nucleo/fechas.js';
 import { ActualizadorStService } from './actualizador-st.service.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
 import { DatosStService } from './datos-st.service.js';
+import { PickingStService } from './picking-st.service.js';
 import {
   GuardarConfiguracionStQueryDto,
   LanzarActualizacionStDto,
@@ -47,6 +48,7 @@ export class ReporteStController {
     private readonly actualizador: ActualizadorStService,
     private readonly configuracion: ConfiguracionStService,
     private readonly datos: DatosStService,
+    private readonly picking: PickingStService,
   ) {}
 
   /** GET /reportes/st?pais=CL → el último reporte del país (null si nunca se actualizó) */
@@ -97,6 +99,22 @@ export class ReporteStController {
   @Get('actualizaciones/:id')
   async verActualizacion(@Param('id', ParseUUIDPipe) id: string) {
     return this.datos.actualizacion(id);
+  }
+
+  /**
+   * PUT /reportes/st/picking?pais=CL — cambia días de los pickings RT o DT en
+   * Ripley: `{ tabla: 'pickingRt', cambios: [{ codigo, fecha, asignado?, activa? }] }`.
+   * Cada día sale con su resultado; el reporte guardado se corrige con los que
+   * se cambiaron. 409 si alguien actualiza el reporte.
+   */
+  @Auditar('reporte-st.editar-picking')
+  @Put('picking')
+  async editarPicking(
+    @Usuario() usuario: UsuarioAutenticado,
+    @Query() query: PaisDto,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.picking.editar(query.pais ?? 'PE', body, usuario.email ?? null);
   }
 
   // ───────── Configuración ─────────

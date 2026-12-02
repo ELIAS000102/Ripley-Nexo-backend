@@ -375,7 +375,8 @@ export class DatosStService {
     const { error } = await this.supabase.admin.from('st_reportes').upsert(
       {
         pais,
-        generado: r.generado,
+        // La versión que ven los paneles: también cambia al editar un picking
+        generado: r.editado && r.editado.en > r.generado ? r.editado.en : r.generado,
         hoy: r.parametros.hoy,
         usuario_email: r.usuarioEmail,
         actualizacion_id: r.actualizacionId,

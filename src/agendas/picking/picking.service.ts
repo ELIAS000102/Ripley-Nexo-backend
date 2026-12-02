@@ -111,7 +111,20 @@ export class PickingService {
   /** Actualiza solo "assigned" y "active" de un día puntual */
   async actualizar(scheduleId: string, body: ActualizarPickingBodyDto, pais = 'PE') {
     const { day, assigned, active } = body;
+    return (await this.cambiarDia(scheduleId, day, { assigned, active }, pais)).respuesta;
+  }
 
+  /**
+   * Cambia el asignado, el activo o los dos de un día (`day`: YYYY-MM-DD o ISO).
+   * Lo que no se cambia se queda como está en Ripley. Devuelve el día como
+   * estaba, como queda y lo que respondió Ripley.
+   */
+  async cambiarDia(
+    scheduleId: string,
+    day: string,
+    cambio: { assigned?: number; active?: boolean },
+    pais = 'PE',
+  ): Promise<{ antes: CapacityByDay; despues: CapacityByDay; respuesta: unknown }> {
     // 1. Estado actual: day exacto, occupied, warehouse y servicio
     const actual = await this.obtener(scheduleId, isoToRipleyDate(day), pais);
     const dias = actual?.capacityByDayArray;
@@ -125,13 +138,15 @@ export class PickingService {
 
     if (!diaActual) {
       this.logger.warn(`Días disponibles: ${dias.map((d) => d.day).join(', ')}`);
-      throw new NotFoundException(`No se encontró el día ${day} en la agenda ${scheduleId}`);
+      throw new NotFoundException(`No se encontró el día ${soloFecha(day)} en la agenda ${scheduleId}`);
     }
 
     // 2-4. Configuración resuelta desde los catálogos
     const schedule = await this.resolverConfig(scheduleId, actual, pais);
 
     // 5. Payload final: solo assigned y active provienen del usuario
+    const assigned = cambio.assigned ?? Number(diaActual.assigned ?? 0);
+    const active = cambio.active ?? !!diaActual.active;
     const payload = {
       capacities: [
         {
@@ -158,7 +173,12 @@ export class PickingService {
 
     this.logger.log(`Actualizando picking ${scheduleId} — día ${diaActual.day}`);
 
-    return this.ripley.put(`${this.ripley.endpoint('capacitiesPicking')}/${scheduleId}`, pais, payload);
+    const respuesta = await this.ripley.put(
+      `${this.ripley.endpoint('capacitiesPicking')}/${scheduleId}`,
+      pais,
+      payload,
+    );
+    return { antes: diaActual, despues: { ...diaActual, assigned, active }, respuesta };
   }
 
   // ---------- Búsqueda por oficina y servicio ----------
