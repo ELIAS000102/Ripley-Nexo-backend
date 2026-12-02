@@ -15,7 +15,14 @@ import {
 } from './configuracion-st.js';
 import { configuracionStAXlsx, xlsxAConfiguracionSt } from './configuracion-st-xlsx.js';
 import { DatosStService } from './datos-st.service.js';
-import type { ConfiguracionSt, IdsAgendaSt } from './interfaces/reporte-st.interface.js';
+import type { FilaIdsSt } from './datos-st.service.js';
+import type {
+  ConfiguracionSt,
+  IdsAgendaSt,
+  IdsElegidosSt,
+  TablaSt,
+  TiendaCfgSt,
+} from './interfaces/reporte-st.interface.js';
 
 /**
  * La configuración del Reporte ST, una por país, en la tabla `reportes` (tipo
@@ -61,7 +68,11 @@ export class ConfiguracionStService {
 
   /** `version`: cuándo se guardó la que se abrió; si alguien guardó después, 409 (salvo sin ella) */
   async guardar(pais: string, entrada: unknown, usuario: UsuarioAutenticado, version?: string) {
-    const { configuracion, errores } = normalizarConfiguracionSt(entrada);
+    // Las agendas elegidas en el editor traen sus ids: se guardan y la actualización no las vuelve a buscar
+    const { ids: elegidas, ...cuerpo } = (entrada && typeof entrada === 'object' ? entrada : {}) as {
+      ids?: unknown;
+    };
+    const { configuracion, errores } = normalizarConfiguracionSt(cuerpo);
     if (
       configuracion.grupoLeadtimeId &&
       !(await this.gruposDeMatrices(pais)).some((g) => g.id === configuracion.grupoLeadtimeId)
@@ -87,23 +98,21 @@ export class ConfiguracionStService {
       grupos: resumen(configuracion),
     });
     // Lo que venía de la configuración de antes queda guardado como ids: no se vuelve a consultar
-    if (anterior.semillas.size) {
-      const ahora = new Date().toISOString();
-      await this.datos.guardarIds(
-        pais,
-        [...anterior.semillas].map(([firma, ids]) => ({
-          firma,
-          tipo: firma.startsWith('recepcion') ? 'recepcion' : 'transferencia',
-          ids,
-          consultadoEn: ahora,
-        })),
-      );
-    }
+    const ahora = new Date().toISOString();
+    const nuevos: FilaIdsSt[] = [...anterior.semillas].map(([firma, ids]) => ({
+      firma,
+      tipo: firma.startsWith('recepcion') ? 'recepcion' : 'transferencia',
+      ids,
+      consultadoEn: ahora,
+    }));
+    const deEditor = idsElegidos(configuracion, elegidas, ahora);
+    await this.datos.guardarIds(pais, [...nuevos, ...deEditor]);
     return {
       pais,
       actualizadoEn,
       grupos: configuracion.grupos.length,
       tiendas: configuracion.grupos.reduce((n, g) => n + g.tiendas.length, 0),
+      idsGuardados: deEditor.length,
     };
   }
 
@@ -151,19 +160,99 @@ export class ConfiguracionStService {
   }
 }
 
-/** Cuántas tiendas tienen ya sus ids, y cuántas se consultan en la próxima actualización */
-function resumenIds(c: ConfiguracionSt, ids: Map<string, unknown>) {
-  const tiendas = c.grupos.flatMap((g) => g.tiendas);
-  const conIds = tiendas.filter(
-    (t) =>
-      ids.has(firmaRecepcion(t)) &&
-      (!t.agendaTransferencia || ids.has(firmaTransferencia(t))) &&
-      (!t.agendaRt || ids.has(firmaPicking(t.codigo, 'RT', t.agendaRt))) &&
-      (!t.agendaDt || ids.has(firmaPicking(t.codigo, 'DT', t.agendaDt))) &&
-      (!c.simulacion ||
-        !t.distrito ||
-        (!t.region && !esCodigoDistrito(t.distrito)) ||
-        ids.has(firmaSimulacion(t, c.simulacion.almacen))),
-  ).length;
-  return { tiendas: tiendas.length, conIds, porConsultar: tiendas.length - conIds };
+/** Por cada cosa de una tienda: true si sus ids están guardados, false si se consultan, null si no la tiene */
+export interface IdsDeTiendaSt {
+  recepcion: boolean;
+  transferencia: boolean | null;
+  pickingRt: boolean | null;
+  pickingDt: boolean | null;
+  simulacion: boolean | null;
 }
+
+/** Qué ids tiene ya guardados cada tienda, y cuántas tiendas se consultan en la próxima actualización */
+export function resumenIds(c: ConfiguracionSt, ids: Map<string, unknown>) {
+  const tiendas = c.grupos.flatMap((g) => g.tiendas);
+  const porTienda: Record<string, IdsDeTiendaSt> = {};
+  let items = 0;
+  let guardados = 0;
+  for (const t of tiendas) {
+    const sim =
+      !c.simulacion || !t.distrito || (!t.region && !esCodigoDistrito(t.distrito))
+        ? null
+        : ids.has(firmaSimulacion(t, c.simulacion.almacen));
+    const de: IdsDeTiendaSt = {
+      recepcion: ids.has(firmaRecepcion(t)),
+      transferencia: t.agendaTransferencia ? ids.has(firmaTransferencia(t)) : null,
+      pickingRt: t.agendaRt ? ids.has(firmaPicking(t.codigo, 'RT', t.agendaRt)) : null,
+      pickingDt: t.agendaDt ? ids.has(firmaPicking(t.codigo, 'DT', t.agendaDt)) : null,
+      simulacion: sim,
+    };
+    porTienda[t.codigo] = de;
+    for (const v of Object.values(de))
+      if (v !== null) {
+        items++;
+        if (v) guardados++;
+      }
+  }
+  const conIds = Object.values(porTienda).filter((d) => Object.values(d).every((v) => v !== false)).length;
+  return { tiendas: tiendas.length, conIds, porConsultar: tiendas.length - conIds, items, guardados, porTienda };
+}
+
+const TABLAS: TablaSt[] = ['recepcion', 'transferencia', 'pickingRt', 'pickingDt'];
+const texto = (v: unknown, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+
+/**
+ * Los ids de las agendas elegidas en el editor, con la firma de la tienda tal
+ * como quedó guardada. Solo valen si el nombre es el de la agenda configurada:
+ * lo que no cuadra (o viene mal) se ignora y se consulta en la actualización.
+ */
+export function idsElegidos(c: ConfiguracionSt, entrada: unknown, ahora: string): FilaIdsSt[] {
+  if (!Array.isArray(entrada)) return [];
+  const tiendas = new Map(c.grupos.flatMap((g) => g.tiendas).map((t) => [t.codigo, t]));
+  const filas = new Map<string, FilaIdsSt>();
+  for (const e of entrada.slice(0, 500) as Partial<IdsElegidosSt>[]) {
+    const t = typeof e?.codigo === 'string' ? tiendas.get(e.codigo.trim()) : undefined;
+    const tabla = TABLAS.find((x) => x === e?.tabla);
+    const i = (e?.ids ?? {}) as Partial<IdsAgendaSt>;
+    const scheduleId = texto(i.scheduleId, 80);
+    const nombre = texto(i.nombre);
+    if (!t || !tabla || !scheduleId || !nombre) continue;
+    const agenda = agendaDe(t, tabla);
+    if (!agenda || plano(agenda) !== plano(nombre)) continue;
+    const capacityId = tabla === 'pickingRt' || tabla === 'pickingDt' ? scheduleId : texto(i.capacityId, 80);
+    if (!capacityId) continue;
+    const lado = (l: unknown) => {
+      const x = l as { code?: unknown; nombre?: unknown } | null | undefined;
+      return x && texto(x.nombre) ? { code: texto(x.code, 40), nombre: texto(x.nombre)! } : null;
+    };
+    const ids: IdsAgendaSt = {
+      scheduleId,
+      capacityId,
+      nombre,
+      servicio: texto(i.servicio, 20) ?? (tabla === 'pickingRt' ? 'RT' : tabla === 'pickingDt' ? 'DT' : null),
+      ...(tabla === 'transferencia' ? { origen: lado(i.origen), destino: lado(i.destino) } : {}),
+    };
+    const firma =
+      tabla === 'recepcion'
+        ? firmaRecepcion(t)
+        : tabla === 'transferencia'
+          ? firmaTransferencia(t)
+          : firmaPicking(t.codigo, tabla === 'pickingRt' ? 'RT' : 'DT', agenda);
+    filas.set(firma, {
+      firma,
+      tipo: tabla.startsWith('picking') ? 'picking' : (tabla as 'recepcion' | 'transferencia'),
+      ids,
+      consultadoEn: ahora,
+    });
+  }
+  return [...filas.values()];
+}
+
+const agendaDe = (t: TiendaCfgSt, tabla: TablaSt) =>
+  tabla === 'recepcion'
+    ? t.agendaRecepcion
+    : tabla === 'transferencia'
+      ? t.agendaTransferencia
+      : tabla === 'pickingRt'
+        ? t.agendaRt
+        : t.agendaDt;

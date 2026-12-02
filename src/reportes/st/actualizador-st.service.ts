@@ -2,8 +2,8 @@ import { BadRequestException, ForbiddenException, Injectable, Logger } from '@ne
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
-import { DatosStService, type ActualizacionSt } from './datos-st.service.js';
-import type { ReporteSt } from './interfaces/reporte-st.interface.js';
+import { DatosStService, type ActualizacionSt, type ResumenPeticionesSt } from './datos-st.service.js';
+import type { PasoSt, PeticionSt, ReporteSt } from './interfaces/reporte-st.interface.js';
 import { ReporteStService, TIENDAS_A_LA_VEZ } from './reporte-st.service.js';
 
 /** Cada cuánto da señal de vida una actualización, también mientras espera a Ripley */
@@ -33,7 +33,7 @@ export interface EstadoSt {
 export class ActualizadorStService {
   private readonly logger = new Logger(ActualizadorStService.name);
   /** Las que corren en este proceso, y quién pidió cancelarlas */
-  private readonly enMarcha = new Map<string, { cancelar: string | null }>();
+  private readonly enMarcha = new Map<string, { cancelar: string | null; resumen?: ResumenPeticionesSt }>();
   private readonly estados = new Map<string, { hasta: number; promesa: Promise<EstadoSt> }>();
 
   constructor(
@@ -50,9 +50,18 @@ export class ActualizadorStService {
       throw new BadRequestException(
         'El Reporte ST de este país todavía no tiene tiendas: agrégalas en la pestaña "Configuración".',
       );
-    const a = await this.datos.crear(pais, usuario, total);
+    // Un paso por grupo: el panel enseña cuántas tiendas lleva cada uno
+    const pasos: PasoSt[] = configuracion.grupos.map((g, i) => ({
+      clave: `g${i}`,
+      titulo: g.nombre,
+      total: g.tiendas.length,
+      hechas: 0,
+      errores: 0,
+    }));
+    const a = await this.datos.crear(pais, usuario, total, pasos);
     this.estados.delete(pais);
-    this.enMarcha.set(a.id, { cancelar: null });
+    const resumen: ResumenPeticionesSt = { total: 0, error: 0, sinDatos: 0, omitidas: 0 };
+    this.enMarcha.set(a.id, { cancelar: null, resumen });
     void this.correr(a, usuario, async () => {
       const r = await this.reporte.generar({
         pais,
@@ -60,14 +69,23 @@ export class ActualizadorStService {
         semillas,
         usuarioEmail: usuario.email ?? null,
         actualizacionId: a.id,
-        avance: async (hechas, codigo) => {
+        avance: async ({ hechas, codigo, grupo, peticiones }) => {
           this.estados.delete(pais);
-          return !this.enMarcha.get(a.id)?.cancelar && (await this.datos.latir(a.id, { hechas, actual: codigo }));
+          sumar(resumen, peticiones);
+          const paso = pasos.find((x) => x.titulo === grupo && x.hechas < x.total);
+          if (paso) {
+            paso.hechas++;
+            paso.errores += peticiones.filter((x) => x.estado === 'error').length;
+          }
+          await this.datos.guardarPeticiones(a.id, peticiones);
+          return (
+            !this.enMarcha.get(a.id)?.cancelar && (await this.datos.latir(a.id, { hechas, actual: codigo, pasos }))
+          );
         },
       });
       return r;
     });
-    return a;
+    return { ...a, pasos };
   }
 
   async cancelar(pais: string, id: string, usuario: UsuarioAutenticado) {
@@ -114,9 +132,9 @@ export class ActualizadorStService {
       latido.unref?.();
       try {
         const r = await generar();
-        const cancelada = this.enMarcha.get(a.id)?.cancelar;
+        const { cancelar: cancelada, resumen } = this.enMarcha.get(a.id) ?? { cancelar: null };
         if (cancelada) {
-          await this.datos.terminar(a.id, 'cancelada', `Cancelada por ${cancelada}.`);
+          await this.datos.terminar(a.id, 'cancelada', `Cancelada por ${cancelada}.`, resumen);
           return;
         }
         // Si la dieron por abandonada mientras tanto, no pisa lo que haya
@@ -126,15 +144,28 @@ export class ActualizadorStService {
           a.id,
           'terminada',
           r.cobertura.fallidas.length ? `${r.cobertura.fallidas.length} lecturas fallaron.` : null,
+          resumen,
         );
       } catch (e) {
         this.logger.error(`Reporte ST de ${a.pais}: ${(e as Error).message}`);
-        await this.datos.terminar(a.id, 'fallida', (e as Error).message).catch(() => undefined);
+        await this.datos
+          .terminar(a.id, 'fallida', (e as Error).message, this.enMarcha.get(a.id)?.resumen)
+          .catch(() => undefined);
       } finally {
         clearInterval(latido);
         this.enMarcha.delete(a.id);
         this.estados.delete(a.pais);
       }
     });
+  }
+}
+
+/** Cuenta las peticiones de una tienda en el resumen de la actualización */
+function sumar(r: ResumenPeticionesSt, peticiones: PeticionSt[]) {
+  for (const p of peticiones) {
+    r.total++;
+    if (p.estado === 'error') r.error++;
+    else if (p.estado === 'sin_datos') r.sinDatos++;
+    else if (p.estado === 'omitida') r.omitidas++;
   }
 }

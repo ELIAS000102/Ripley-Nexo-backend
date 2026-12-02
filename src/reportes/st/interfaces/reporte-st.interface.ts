@@ -248,3 +248,41 @@ export interface ReporteSt {
     idsConsultados: number;
   };
 }
+
+/* ───────── Las peticiones de una actualización (la pestaña Solicitudes) ───────── */
+
+/** Qué se le pidió a Ripley por una tienda: una de sus agendas, o la simulación */
+export type TipoPeticionSt = TablaSt | 'simulacion';
+
+/**
+ * Una petición a Ripley de una actualización: qué se pidió, cómo salió y si
+ * se pidió con los ids guardados o hubo que buscarlos.
+ */
+export interface PeticionSt {
+  orden: number;
+  grupo: string;
+  codigo: string;
+  tienda: string;
+  tipo: TipoPeticionSt;
+  pedido: Record<string, string | number | null>;
+  /** `sin_datos`: Ripley respondió sin días (o sin fecha); `omitida`: no se pidió */
+  estado: 'ok' | 'sin_datos' | 'omitida' | 'error';
+  mensaje: string | null;
+  meta: { inicio: string; ms: number; ids: 'guardados' | 'consultados' | null } | null;
+}
+
+/** Un paso del avance: un grupo de tiendas, y cuántas lleva */
+export interface PasoSt {
+  clave: string;
+  titulo: string;
+  total: number;
+  hechas: number;
+  errores: number;
+}
+
+/** Los ids de una agenda elegida en el editor de la configuración: se guardan sin consultarla */
+export interface IdsElegidosSt {
+  codigo: string;
+  tabla: TablaSt;
+  ids: IdsAgendaSt;
+}

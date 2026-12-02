@@ -12,10 +12,12 @@ import type { PickingService } from '../../../src/agendas/picking/picking.servic
 import type {
   ConfiguracionSt,
   MallaDeTienda,
+  PeticionSt,
   TiendaCfgSt,
 } from '../../../src/reportes/st/interfaces/reporte-st.interface.js';
 import {
   aConfiguracionActual,
+  firmaPicking,
   firmaRecepcion,
   firmaSimulacion,
   firmaTransferencia,
@@ -23,6 +25,7 @@ import {
 } from '../../../src/reportes/st/configuracion-st.js';
 import { configuracionStAXlsx, xlsxAConfiguracionSt } from '../../../src/reportes/st/configuracion-st-xlsx.js';
 import type { DatosStService, FilaIdsSt } from '../../../src/reportes/st/datos-st.service.js';
+import { idsElegidos, resumenIds } from '../../../src/reportes/st/configuracion-st.service.js';
 import { fechaTeorica } from '../../../src/reportes/st/reporte-st.service.js';
 import {
   aplicarBloqueos,
@@ -748,5 +751,96 @@ describe('El reporte', () => {
     expect(m.simulacion.simularResuelto).toHaveBeenCalledWith(
       expect.objectContaining({ comuna: expect.objectContaining({ id: 'c-pa' }) }),
     );
+  });
+
+  it('anota cada petición a Ripley de cada tienda, en orden, con cómo salió y de dónde salieron sus ids', async () => {
+    const m = montar();
+    const vistas: PeticionSt[][] = [];
+    const tienda = tiendaCfg('10096', { agendaRt: 'Tienda 10096', agendaDt: '' });
+    await m.servicio.generar({
+      pais: 'CL',
+      configuracion: configuracion({ grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }] }),
+      hoy: HOY,
+      avance: ({ hechas, grupo, peticiones }) => {
+        expect([hechas, grupo]).toEqual([1, 'Sur']);
+        vistas.push(peticiones);
+        return true;
+      },
+    });
+    const ps = vistas[0].sort((a, b) => a.orden - b.orden);
+    expect(ps.map((x) => [x.tipo, x.estado, x.meta?.ids])).toEqual([
+      ['recepcion', 'ok', 'consultados'],
+      ['transferencia', 'ok', 'consultados'],
+      ['pickingRt', 'ok', 'consultados'],
+      ['simulacion', 'ok', 'consultados'],
+    ]);
+    expect(ps[0]).toMatchObject({
+      grupo: 'Sur',
+      codigo: '10096',
+      pedido: { codigo: '10096', servicio: 'ST', agenda: 'Recepción 10096' },
+      mensaje: '1 día con capacidad',
+    });
+    expect(ps[3].mensaje).toBe('Fecha 2026-11-04 · ST Punta Arenas');
+  });
+});
+
+describe('Los ids de las agendas elegidas en el editor', () => {
+  const c: ConfiguracionSt = {
+    version: 2,
+    grupoLeadtimeId: null,
+    semanas: 4,
+    simulacion: null,
+    bloqueos: [],
+    grupos: [
+      { nombre: 'RM', recepcionDesde: 1, tiendas: [tiendaCfg('10012', { agendaRt: 'Parque Arauco', agendaDt: '' })] },
+    ],
+  };
+
+  it('se guardan con la firma de la tienda solo si el nombre es el de la agenda configurada', () => {
+    const t = c.grupos[0].tiendas[0];
+    const filas = idsElegidos(
+      c,
+      [
+        {
+          codigo: '10012',
+          tabla: 'recepcion',
+          ids: { scheduleId: 's1', capacityId: 'c1', nombre: t.agendaRecepcion, servicio: 'ST' },
+        },
+        { codigo: '10012', tabla: 'pickingRt', ids: { scheduleId: 'p1', nombre: 'PARQUE ARAUCO' } },
+        // Otro nombre, otra tienda, o sin capacidad: se ignoran y se consultan al actualizar
+        { codigo: '10012', tabla: 'transferencia', ids: { scheduleId: 't1', capacityId: 'ct1', nombre: 'Otra' } },
+        { codigo: '99999', tabla: 'recepcion', ids: { scheduleId: 's2', capacityId: 'c2', nombre: 'X' } },
+        { codigo: '10012', tabla: 'pickingDt', ids: { scheduleId: 'd1', nombre: 'Parque Arauco' } },
+      ],
+      '2026-12-01T00:00:00Z',
+    );
+    expect(filas).toEqual([
+      {
+        firma: firmaRecepcion(t),
+        tipo: 'recepcion',
+        ids: { scheduleId: 's1', capacityId: 'c1', nombre: t.agendaRecepcion, servicio: 'ST' },
+        consultadoEn: '2026-12-01T00:00:00Z',
+      },
+      {
+        firma: firmaPicking('10012', 'RT', 'Parque Arauco'),
+        tipo: 'picking',
+        ids: { scheduleId: 'p1', capacityId: 'p1', nombre: 'PARQUE ARAUCO', servicio: 'RT' },
+        consultadoEn: '2026-12-01T00:00:00Z',
+      },
+    ]);
+    expect(idsElegidos(c, 'nada', '')).toEqual([]);
+  });
+
+  it('el editor sabe qué ids tiene guardados cada tienda', () => {
+    const t = c.grupos[0].tiendas[0];
+    const r = resumenIds(c, new Map([[firmaRecepcion(t), {}]]));
+    expect(r.porTienda['10012']).toEqual({
+      recepcion: true,
+      transferencia: false,
+      pickingRt: false,
+      pickingDt: null,
+      simulacion: null,
+    });
+    expect(r).toMatchObject({ tiendas: 1, conIds: 0, porConsultar: 1, items: 3, guardados: 1 });
   });
 });

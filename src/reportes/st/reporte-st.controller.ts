@@ -23,7 +23,7 @@ import { hoyEnPais } from '../../nucleo/fechas.js';
 import { ActualizadorStService } from './actualizador-st.service.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
 import { DatosStService } from './datos-st.service.js';
-import { GuardarConfiguracionStQueryDto } from './dto/reporte-st.dto.js';
+import { GuardarConfiguracionStQueryDto, ListarActualizacionesStDto } from './dto/reporte-st.dto.js';
 
 const TIPO_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const TAMANO_MAXIMO = 1024 * 1024;
@@ -74,6 +74,18 @@ export class ReporteStController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.actualizador.cancelar(query.pais ?? 'PE', id, usuario);
+  }
+
+  /** GET /reportes/st/actualizaciones?pais=CL[&dia=2026-12-01] — el historial (30 días), las últimas primero */
+  @Get('actualizaciones')
+  async historial(@Query() query: ListarActualizacionesStDto) {
+    return this.datos.historial(query.pais ?? 'PE', { dia: query.dia, limite: query.limite });
+  }
+
+  /** GET /reportes/st/actualizaciones/:id — una actualización con cada petición a Ripley */
+  @Get('actualizaciones/:id')
+  async verActualizacion(@Param('id', ParseUUIDPipe) id: string) {
+    return this.datos.actualizacion(id);
   }
 
   // ───────── Configuración ─────────
