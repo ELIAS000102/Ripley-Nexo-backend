@@ -29,9 +29,19 @@ const CODIGO = /^\d{3,6}$/;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** «22:00», «9:30» o «22:00:00» → «22:00»; null si va vacía; NaN si no es una hora */
+export function horaDeCorte(v: unknown): string | null | number {
+  const t = String(v ?? '').trim();
+  if (!t) return null;
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(t);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return NaN;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
 export const configuracionVaciaSt = (): ConfiguracionSt => ({
   version: 4,
   grupoLeadtimeId: null,
+  horaCorte: null,
   simulacion: null,
   bloqueos: [],
   grupos: [],
@@ -63,6 +73,9 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
   const grupoLeadtimeId = texto(e.grupoLeadtimeId, 60) || null;
   if (grupoLeadtimeId && !UUID.test(grupoLeadtimeId))
     errores.push('El grupo de Lead time no es válido: elígelo de la lista.');
+  const corte = horaDeCorte(e.horaCorte);
+  if (typeof corte === 'number') errores.push('La hora de corte va en 24 horas, como 22:00.');
+  const horaCorte = typeof corte === 'string' ? corte : null;
 
   let simulacion: SimulacionCfgSt | null = null;
   const s = e.simulacion as Record<string, unknown> | null | undefined;
@@ -191,6 +204,7 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
     configuracion: {
       version: 4,
       grupoLeadtimeId,
+      horaCorte,
       simulacion,
       bloqueos,
       grupos,

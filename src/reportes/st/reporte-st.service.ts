@@ -3,7 +3,7 @@ import { CatalogosRipleyService } from '../../ripley/catalogos.service.js';
 import type { CapacityByDay } from '../../ripley/interfaces/ripley.interface.js';
 import { RipleyApiError } from '../../ripley/ripley.errors.js';
 import { isoToRipleyDate } from '../../ripley/utils/date.util.js';
-import { diasEntre, hoyEnPais, sumarDias, ventanaFechas } from '../../nucleo/fechas.js';
+import { diaDeVenta, diasEntre, horaEnPais, hoyEnPais, sumarDias, ventanaFechas } from '../../nucleo/fechas.js';
 import { enLotes } from '../../nucleo/lotes.util.js';
 import { plano } from '../../nucleo/texto.js';
 import { GruposLeadtimeService, type FechasDeCodigo } from '../../lead_time/grupos.service.js';
@@ -106,6 +106,8 @@ export interface PedidoReporteSt {
   usuarioEmail?: string | null;
   actualizacionId?: string | null;
   hoy?: string;
+  /** La hora de ahora en el país (HH:MM): con la hora de corte decide el día de venta */
+  hora?: string;
   /** Qué se actualiza (todo, por defecto); lo demás se toma de `anterior` */
   alcance?: AlcanceSt;
   /** Semanas de las tiendas del ST y días de los pickings, desde hoy */
@@ -153,6 +155,8 @@ export class ReporteStService {
   async generar(p: PedidoReporteSt): Promise<ReporteSt> {
     const { pais, configuracion: c } = p;
     const hoy = p.hoy ?? hoyEnPais(pais);
+    // La fecha teórica es la de una venta de hoy, o de mañana si ya pasó la hora de corte
+    const venta = diaDeVenta(hoy, p.hora ?? horaEnPais(pais), c.horaCorte);
     const anterior = p.anterior ?? null;
     const alcance = alcanceEfectivo(p.alcance, anterior);
     const conSt = alcance !== 'picking';
@@ -168,7 +172,7 @@ export class ReporteStService {
     const [mallas, guardados, teoricas] = await Promise.all([
       conSt ? this.mallasDelPais(pais, c.grupoLeadtimeId) : null,
       this.datos.cargarIds(pais),
-      conSt ? this.fechasDeLeadtime(pais, c.grupoLeadtimeId, hoy) : SIN_TEORICAS,
+      conSt ? this.fechasDeLeadtime(pais, c.grupoLeadtimeId, venta) : SIN_TEORICAS,
     ]);
     this.logger.log(
       `Reporte ST de ${pais} (${alcance}): ${todas.length} tienda(s) en ${semanas} semana(s) y ${pickings.length} picking(s) en ${diasPicking} día(s), desde ${hoy}`,
@@ -177,7 +181,9 @@ export class ReporteStService {
     // Las fallas de la parte que no se actualiza se quedan
     const esDePicking = (f: { agenda: string }) => f.agenda === 'pickingRt' || f.agenda === 'pickingDt';
     const fallidas: ReporteSt['cobertura']['fallidas'] =
-      alcance === 'todo' ? [] : (anterior?.cobertura.fallidas ?? []).filter((f) => esDePicking(f) === conSt);
+      alcance === 'todo'
+        ? []
+        : (anterior?.cobertura.fallidas ?? []).filter((f) => f.agenda !== 'ids' && esDePicking(f) === conSt);
     if (teoricas.error) fallidas.push({ codigo: '—', agenda: 'leadtime', error: teoricas.error });
     let caida = false;
     const nuevos: FilaIdsSt[] = [];
@@ -464,7 +470,8 @@ export class ReporteStService {
       },
     );
 
-    await this.datos.guardarIds(pais, nuevos);
+    const sinGuardar = await this.datos.guardarIds(pais, nuevos);
+    if (sinGuardar) fallidas.push({ codigo: '—', agenda: 'ids', error: sinGuardar });
 
     const totales = (tiendas: TiendaReporte[]) => ({
       recepcion: totalizar(
@@ -511,7 +518,7 @@ export class ReporteStService {
     const st =
       conSt || !anterior
         ? {
-            parametros: { pais, hoy, semanas, fechas, generado },
+            parametros: { pais, hoy, semanas, fechas, generado, venta, horaCorte: c.horaCorte ?? null },
             malla: mallas!.info,
             grupos,
             totales: totales(grupos.flatMap((g) => g.tiendas)),

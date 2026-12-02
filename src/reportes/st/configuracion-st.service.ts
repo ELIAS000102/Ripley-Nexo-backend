@@ -107,13 +107,15 @@ export class ConfiguracionStService {
       consultadoEn: ahora,
     }));
     const deEditor = idsElegidos(configuracion, elegidas, ahora);
-    await this.datos.guardarIds(pais, [...nuevos, ...deEditor]);
+    const sinGuardar = await this.datos.guardarIds(pais, [...nuevos, ...deEditor]);
     return {
       pais,
       actualizadoEn,
       grupos: configuracion.grupos.length,
       tiendas: configuracion.grupos.reduce((n, g) => n + g.tiendas.length, 0),
-      idsGuardados: deEditor.length,
+      idsGuardados: sinGuardar ? 0 : deEditor.length,
+      /** Por qué no se guardaron los ids (la configuración sí se guardó) */
+      avisoIds: sinGuardar,
     };
   }
 

@@ -31,6 +31,25 @@ export function hoyEnPais(pais: string): string {
   }).format(new Date());
 }
 
+/** La hora (HH:MM, de 00 a 23) de ahora en el país */
+export function horaEnPais(pais: string, ahora = new Date()): string {
+  const zona = ZONAS[pais.toUpperCase().trim()] ?? ZONAS.PE;
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: zona,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(ahora);
+}
+
+/**
+ * El día de venta: hoy o, pasada la hora de corte (en la hora del país),
+ * mañana. Sin hora de corte, siempre hoy. Las horas van en HH:MM de 24 horas.
+ */
+export function diaDeVenta(hoy: string, hora: string, horaCorte: string | null | undefined): string {
+  return horaCorte && hora >= horaCorte ? sumarDias(hoy, 1) : hoy;
+}
+
 /** El día (YYYY-MM-DD) de un instante ISO, en la hora del país */
 export function diaEnPais(iso: string, pais: string): string {
   const zona = ZONAS[pais.toUpperCase().trim()] ?? ZONAS.PE;

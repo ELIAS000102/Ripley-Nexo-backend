@@ -111,6 +111,7 @@ export async function configuracionStAXlsx(
   const s = c.simulacion;
   [
     ['Grupo de Lead time', grupoLeadtime ?? ''],
+    ['Hora de corte', c.horaCorte ?? ''],
     ['Almacén', s?.almacen ?? ''],
     ['SKU', s?.sku ?? ''],
     ['Método', s?.metodo ?? 'RT'],
@@ -244,6 +245,7 @@ export async function xlsxAConfiguracionSt(
       : undefined;
   return {
     entrada: {
+      horaCorte: general.get('hora de corte'),
       simulacion: {
         almacen: general.get('almacen'),
         sku: general.get('sku'),

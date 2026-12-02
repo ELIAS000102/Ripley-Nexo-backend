@@ -24,7 +24,8 @@ import {
   normalizarConfiguracionSt,
 } from '../../../src/reportes/st/configuracion-st.js';
 import { configuracionStAXlsx, xlsxAConfiguracionSt } from '../../../src/reportes/st/configuracion-st-xlsx.js';
-import type { DatosStService, FilaIdsSt } from '../../../src/reportes/st/datos-st.service.js';
+import { DatosStService, type FilaIdsSt } from '../../../src/reportes/st/datos-st.service.js';
+import { diaDeVenta, horaEnPais } from '../../../src/nucleo/fechas.js';
 import { idsElegidos, resumenIds } from '../../../src/reportes/st/configuracion-st.service.js';
 import { fechaTeorica } from '../../../src/reportes/st/reporte-st.service.js';
 import {
@@ -367,6 +368,7 @@ describe('La configuración, con códigos y nombres como el G12', () => {
     const c: ConfiguracionSt = {
       version: 4,
       grupoLeadtimeId: 'a0000000-0000-4000-8000-000000000001',
+      horaCorte: '22:00',
       simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
       bloqueos: [{ codigo: '10096', tipo: 'feriado', desde: '2026-12-08', hasta: '2026-12-08', nota: 'Inmaculada' }],
       grupos: [
@@ -573,7 +575,7 @@ describe('El reporte', () => {
       datos as unknown as DatosStService,
       pickings as unknown as PickingService,
     );
-    return { servicio, catalogos, recepciones, transferencias, simulacion, datos, pickings };
+    return { servicio, catalogos, recepciones, transferencias, simulacion, datos, pickings, gruposLeadtime };
   }
   const configuracion = (extra: Partial<ConfiguracionSt> = {}): ConfiguracionSt => ({
     version: 4,
@@ -839,6 +841,48 @@ describe('El reporte', () => {
     );
   });
 
+  it('pasada la hora de corte (en la hora del país), la fecha teórica es la de una venta de mañana', async () => {
+    const cfg = configuracion({ grupos: [{ nombre: 'Sur', tiendas: [tiendaCfg('10096')] }] });
+    const antes = montar();
+    const r1 = await antes.servicio.generar({
+      pais: 'CL',
+      configuracion: { ...cfg, horaCorte: '22:00' },
+      hoy: HOY,
+      hora: '21:59',
+    });
+    expect(antes.gruposLeadtime.calcular).toHaveBeenCalledWith(expect.anything(), HOY);
+    expect(r1.parametros).toMatchObject({ venta: HOY, horaCorte: '22:00' });
+
+    const despues = montar();
+    const r2 = await despues.servicio.generar({
+      pais: 'CL',
+      configuracion: { ...cfg, horaCorte: '22:00' },
+      hoy: HOY,
+      hora: '22:00',
+    });
+    expect(despues.gruposLeadtime.calcular).toHaveBeenCalledWith(expect.anything(), '2026-10-13');
+    expect(r2.parametros.venta).toBe('2026-10-13');
+
+    // Sin hora de corte, siempre hoy
+    const sin = montar();
+    await sin.servicio.generar({ pais: 'CL', configuracion: cfg, hoy: HOY, hora: '23:59' });
+    expect(sin.gruposLeadtime.calcular).toHaveBeenCalledWith(expect.anything(), HOY);
+  });
+
+  it('si la base no guarda los ids, la actualización lo dice', async () => {
+    const m = montar();
+    m.datos.guardarIds.mockResolvedValue('No se guardaron los ids de picking (1): check constraint' as never);
+    const r = await m.servicio.generar({
+      pais: 'CL',
+      configuracion: configuracion({
+        grupos: [{ nombre: 'Sur', tiendas: [tiendaCfg('10096')] }],
+        pickingRt: [{ grupo: 'Sur', codigo: '10096', nombre: 'Tienda 10096', agenda: 'Tienda 10096' }],
+      }),
+      hoy: HOY,
+    });
+    expect(r.cobertura.fallidas).toContainEqual(expect.objectContaining({ agenda: 'ids' }));
+  });
+
   it('Chile va de la región a la comuna: las comunas sueltas, sin provincias, por nombre o por código', async () => {
     // Así responde Ripley en Chile: provinces vacío y las comunas en communes
     const magallanes = {
@@ -951,5 +995,75 @@ describe('Los ids de las agendas elegidas en el editor', () => {
     expect(r.porTienda['10012']).toEqual({ recepcion: true, transferencia: false, simulacion: null });
     expect(r.porPicking).toEqual({ pickingRt: { '10012': false }, pickingDt: {} });
     expect(r).toMatchObject({ tiendas: 1, conIds: 0, porConsultar: 1, items: 3, guardados: 1 });
+  });
+});
+
+describe('La hora de corte del ST', () => {
+  it('se escribe en 24 horas y se guarda como HH:MM', () => {
+    expect(normalizarConfiguracionSt({ horaCorte: '9:30' }).configuracion.horaCorte).toBe('09:30');
+    expect(normalizarConfiguracionSt({ horaCorte: '22:00:00' }).configuracion.horaCorte).toBe('22:00');
+    expect(normalizarConfiguracionSt({ horaCorte: '' }).configuracion.horaCorte).toBeNull();
+    expect(normalizarConfiguracionSt({ horaCorte: '25:00' }).errores).toContain(
+      'La hora de corte va en 24 horas, como 22:00.',
+    );
+  });
+
+  it('el día de venta: hoy hasta la hora de corte, mañana desde ella', () => {
+    expect(diaDeVenta('2026-12-31', '21:59', '22:00')).toBe('2026-12-31');
+    expect(diaDeVenta('2026-12-31', '22:00', '22:00')).toBe('2027-01-01');
+    expect(diaDeVenta('2026-12-31', '23:59', null)).toBe('2026-12-31');
+  });
+
+  it('la hora es la del país que se mira, no la del servidor', () => {
+    const instante = new Date('2026-12-02T01:30:00Z');
+    expect(horaEnPais('CL', instante)).toBe('22:30');
+    expect(horaEnPais('PE', instante)).toBe('20:30');
+  });
+
+  it('va y vuelve en el Excel de la configuración', async () => {
+    const c = normalizarConfiguracionSt({ horaCorte: '22:00' }).configuracion;
+    const libro = await configuracionStAXlsx(c, 'CL', null);
+    const { entrada } = await xlsxAConfiguracionSt(libro);
+    expect(normalizarConfiguracionSt(entrada).configuracion.horaCorte).toBe('22:00');
+  });
+});
+
+describe('Guardar los ids del Reporte ST', () => {
+  /** Una base que no acepta el tipo «picking», como la creada antes de los pickings */
+  function base() {
+    const guardadas: Array<{ tipo: string }> = [];
+    const upsert = vi.fn(async (filas: Array<{ tipo: string }>) => {
+      if (filas.some((f) => f.tipo === 'picking'))
+        return { error: { code: '23514', message: 'new row violates check constraint "st_ids_tipo_check"' } };
+      guardadas.push(...filas);
+      return { error: null };
+    });
+    const supabase = { admin: { from: () => ({ upsert }) } };
+    const datos = new DatosStService(supabase as never);
+    return { datos, guardadas, upsert };
+  }
+  const fila = (tipo: FilaIdsSt['tipo'], firma: string): FilaIdsSt => ({
+    firma,
+    tipo,
+    ids: {},
+    consultadoEn: '2026-12-02T00:00:00Z',
+  });
+
+  it('un tipo que la base no acepta no tumba a los demás, y se dice cuál', async () => {
+    const { datos, guardadas } = base();
+    const aviso = await datos.guardarIds('CL', [
+      fila('recepcion', 'r1'),
+      fila('picking', 'p1'),
+      fila('simulacion', 's1'),
+    ]);
+    expect(guardadas.map((f) => f.tipo).sort()).toEqual(['recepcion', 'simulacion']);
+    expect(aviso).toMatch(/picking \(1\)/);
+    expect(aviso).toMatch(/actualizar-base-existente\.sql/);
+  });
+
+  it('si entra todo de una vez, no avisa', async () => {
+    const { datos, upsert } = base();
+    expect(await datos.guardarIds('CL', [fila('recepcion', 'r1')])).toBeNull();
+    expect(upsert).toHaveBeenCalledTimes(1);
   });
 });

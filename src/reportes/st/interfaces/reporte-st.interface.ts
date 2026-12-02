@@ -75,6 +75,11 @@ export interface ConfiguracionSt {
   version: 4;
   /** El grupo de Lead time (de matrices) que da la malla y la fecha teórica */
   grupoLeadtimeId: string | null;
+  /**
+   * La hora de corte del ST (HH:MM, en la hora del país): pasada, la fecha
+   * teórica se calcula para una venta de mañana. Sin ella, de hoy.
+   */
+  horaCorte?: string | null;
   simulacion: SimulacionCfgSt | null;
   bloqueos: BloqueoSt[];
   /** Las tiendas del ST: su recepción, su transferencia y su simulación */
@@ -266,7 +271,16 @@ export interface InfoMallaSt {
 
 export interface ReporteSt {
   /** Las tiendas del ST: desde hoy, tantas semanas como se pidieron al actualizar */
-  parametros: { pais: string; hoy: string; semanas: number; fechas: string[]; generado?: string };
+  parametros: {
+    pais: string;
+    hoy: string;
+    semanas: number;
+    fechas: string[];
+    generado?: string;
+    /** El día de venta de la fecha teórica: hoy, o mañana si se pasó la hora de corte */
+    venta?: string;
+    horaCorte?: string | null;
+  };
   /** Cuándo se guardó (la versión que ven los paneles), sea cual sea la parte que se actualizó */
   generado: string;
   usuarioEmail: string | null;
@@ -278,7 +292,7 @@ export interface ReporteSt {
   picking: PickingsSt | null;
   cobertura: {
     tiendas: number;
-    fallidas: Array<{ codigo: string; agenda: TablaSt | 'simulacion' | 'leadtime'; error: string }>;
+    fallidas: Array<{ codigo: string; agenda: TablaSt | 'simulacion' | 'leadtime' | 'ids'; error: string }>;
     /** La API corporativa dejó de responder y no se preguntó por el resto */
     caida: boolean;
     /** Cuántas tiendas usaron ids guardados y cuántas se consultaron */

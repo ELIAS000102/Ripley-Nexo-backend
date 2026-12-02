@@ -128,13 +128,40 @@ export class DatosStService {
     );
   }
 
-  async guardarIds(pais: string, filas: FilaIdsSt[]): Promise<void> {
-    if (!filas.length) return;
-    const { error } = await this.supabase.admin.from('st_ids').upsert(
-      filas.map((f) => ({ pais, firma: f.firma, tipo: f.tipo, ids: f.ids, consultado_en: f.consultadoEn })),
-      { onConflict: 'pais,firma' },
-    );
-    if (error) this.avisar(error, 'guardar los ids');
+  /**
+   * Guarda los ids. Va todo de una vez; si falla, se reintenta por tipo para
+   * que uno que la base no acepte no tumbe a los demás. Devuelve por qué no se
+   * guardaron los que no (null si se guardó todo).
+   *
+   * Pasó con los de picking: una base creada antes de los pickings no tenía
+   * `picking` entre los tipos de `st_ids`, y como iban en el mismo lote que
+   * los demás no se guardaba ninguno, sin decirlo.
+   */
+  async guardarIds(pais: string, filas: FilaIdsSt[]): Promise<string | null> {
+    if (!filas.length) return null;
+    const fila = (f: FilaIdsSt) => ({ pais, firma: f.firma, tipo: f.tipo, ids: f.ids, consultado_en: f.consultadoEn });
+    const subir = (lote: FilaIdsSt[]) =>
+      this.supabase.admin.from('st_ids').upsert(lote.map(fila), { onConflict: 'pais,firma' });
+    const { error } = await subir(filas);
+    if (!error) return null;
+    if (faltaTabla(error)) {
+      this.avisar(error, 'guardar los ids');
+      return null;
+    }
+    const fallidos: string[] = [];
+    for (const tipo of [...new Set(filas.map((f) => f.tipo))]) {
+      const lote = filas.filter((f) => f.tipo === tipo);
+      const r = await subir(lote);
+      if (r.error) {
+        this.avisar(r.error, `guardar los ids de ${tipo}`);
+        fallidos.push(`${tipo} (${lote.length}): ${r.error.message ?? 'sin respuesta'}`);
+      }
+    }
+    if (!fallidos.length) return null;
+    const deTipo = /check constraint/i.test(fallidos.join(' '))
+      ? ' La base no acepta ese tipo: ejecuta en Supabase el bloque de st_ids de docs/sql/supabase/actualizar-base-existente.sql.'
+      : '';
+    return `No se guardaron los ids de ${fallidos.join(' · ')}.${deTipo}`;
   }
 
   /** Olvida los ids del país (o solo esas firmas): se vuelven a consultar en la próxima actualización */
