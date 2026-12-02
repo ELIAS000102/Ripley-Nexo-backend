@@ -43,7 +43,8 @@ interface Distrito {
   id: string;
   nombre: string;
   code: string;
-  provincia: string;
+  /** null en Chile: va de la región a la comuna */
+  provincia: string | null;
 }
 
 /**
@@ -501,7 +502,7 @@ export class SimulacionAgenteService {
 
     return distritos
       .filter((d) => palabras.some((p) => d.nombre?.toLowerCase().includes(p)))
-      .map((d) => `"${d.nombre}" (${d.provincia})`)
+      .map((d) => (d.provincia ? `"${d.nombre}" (${d.provincia})` : `"${d.nombre}"`))
       .slice(0, 4);
   }
 

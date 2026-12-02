@@ -15,6 +15,7 @@ import {
   SkuRow,
 } from './interfaces/simulacion.interface.js';
 import { tiempoAgregado } from './utils/tiempo-agregado.util.js';
+import { comunasDeRegion } from './utils/comunas.util.js';
 
 /**
  * Simula la fecha/hora de entrega de una venta antes de concretarla. Resuelve los
@@ -111,21 +112,30 @@ export class SimulacionService {
       .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   }
 
-  async listarDistritos(regionId: string, provinciaId: string, pais = 'PE') {
+  /**
+   * Los distritos de una provincia o, sin provincia, todas las comunas de la
+   * región: en Chile no hay provincias, se pasa de la región a la comuna.
+   */
+  async listarDistritos(regionId: string, provinciaId: string | undefined, pais = 'PE') {
     const region = await this.traerRegion(regionId, pais);
-    const provincia = (region.provinces ?? []).find((p) => p.id === provinciaId);
+    let comunas = comunasDeRegion(region).map((x) => x.comuna);
 
-    if (!provincia) {
-      throw new NotFoundException(`La provincia ${provinciaId} no pertenece a la región ${regionId}`);
+    if (provinciaId?.trim()) {
+      const provincia = (region.provinces ?? []).find((p) => p.id === provinciaId);
+      if (!provincia) {
+        throw new NotFoundException(`La provincia ${provinciaId} no pertenece a la región ${regionId}`);
+      }
+      comunas = provincia.communes ?? [];
     }
 
-    return (provincia.communes ?? [])
+    return comunas
       .map((c) => ({ id: c.id, nombre: c.name, code: c.code }))
       .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   }
 
   /**
-   * Todos los distritos de una región, aplanados con su provincia.
+   * Todos los distritos de una región, aplanados con su provincia (null en
+   * Chile, que va de la región a la comuna).
    *
    * El detalle de la región trae el árbol entero en una sola respuesta, así que
    * quien necesite buscar varios distritos de la misma región puede pedir esto
@@ -135,14 +145,12 @@ export class SimulacionService {
   async listarDistritosDeRegion(regionId: string, pais = 'PE') {
     const region = await this.traerRegion(regionId, pais);
 
-    return (region.provinces ?? []).flatMap((p) =>
-      (p.communes ?? []).map((c) => ({
-        id: c.id,
-        nombre: c.name,
-        code: c.code,
-        provincia: p.name,
-      })),
-    );
+    return comunasDeRegion(region).map(({ comuna: c, provincia }) => ({
+      id: c.id,
+      nombre: c.name,
+      code: c.code,
+      provincia,
+    }));
   }
 
   /**
@@ -159,14 +167,12 @@ export class SimulacionService {
     );
   }
 
-  /** Busca un distrito en todo el árbol, sin exigir la provincia */
+  /** Busca un distrito (o la comuna, en Chile) en todo el árbol, sin exigir la provincia */
   private buscarComuna(region: RegionDetalle, communeId: string): Comuna {
-    for (const provincia of region.provinces ?? []) {
-      const comuna = (provincia.communes ?? []).find((c) => c.id === communeId);
-      if (comuna) return comuna;
-    }
+    const encontrada = comunasDeRegion(region).find((x) => x.comuna.id === communeId);
+    if (encontrada) return encontrada.comuna;
 
-    throw new NotFoundException(`El distrito ${communeId} no pertenece a la región ${region.name}`);
+    throw new NotFoundException(`La comuna o distrito ${communeId} no pertenece a la región ${region.name}`);
   }
 
   // ---------- Simulación ----------

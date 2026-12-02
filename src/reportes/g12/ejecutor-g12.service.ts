@@ -46,6 +46,7 @@ import type {
   TrazaSimulacionG12,
 } from './interfaces/g12.interface.js';
 import type { PasoFulfillment } from '../../simulacion/interfaces/simulacion.interface.js';
+import { comunasDeRegion } from '../../simulacion/utils/comunas.util.js';
 
 /**
  * **De 4 en 4** (decisión del usuario, 2026-11-10). Primero iba de una en una;
@@ -595,14 +596,16 @@ export class EjecutorG12Service {
       this.simulacion.regionDetalle(regiones[0].id, sesion.pais),
     );
 
-    let provincias = region.provinces ?? [];
-    if (provinciaNombre.trim()) {
-      provincias = porNombre(provincias, provinciaNombre, (p) => p.name);
-      if (!provincias.length) throw new Error(`"${provinciaNombre}" no es una provincia de ${region.name}`);
+    // Chile va de la región a la comuna: sin provincias, la escrita no cuenta
+    let candidatas = comunasDeRegion(region);
+    if (provinciaNombre.trim() && (region.provinces ?? []).length) {
+      const provincias = new Set(porNombre(region.provinces, provinciaNombre, (p) => p.name).map((p) => p.name));
+      if (!provincias.size) throw new Error(`"${provinciaNombre}" no es una provincia de ${region.name}`);
+      candidatas = candidatas.filter((x) => x.provincia !== null && provincias.has(x.provincia));
     }
 
     const comunas = porNombre(
-      provincias.flatMap((p) => p.communes ?? []),
+      candidatas.map((x) => x.comuna),
       distritoNombre,
       (d) => d.name,
     );

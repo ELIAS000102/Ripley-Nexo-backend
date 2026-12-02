@@ -7,7 +7,8 @@ export interface Comuna {
   name: string;
   code: string;
   identifier: string;
-  province: string;
+  /** null en Chile: sus comunas no van dentro de una provincia */
+  province: string | null;
   region: string;
 }
 
@@ -18,12 +19,18 @@ export interface Provincia {
   communes: Comuna[];
 }
 
-/** GET /regions/{id} devuelve el árbol completo en una sola llamada */
+/**
+ * GET /regions/{id} devuelve el árbol completo en una sola llamada.
+ *
+ * Perú: Departamento → Provincia → Distrito (las comunas, en `provinces`).
+ * Chile: Región → Comuna (`provinces` vacío y las comunas, en `communes`).
+ */
 export interface RegionDetalle {
   id: string;
   name: string;
   code: string;
   provinces: Provincia[];
+  communes?: Comuna[];
 }
 
 /** GET /regions devuelve la lista sin anidar */

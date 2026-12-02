@@ -60,6 +60,7 @@ import {
   type MallaEn,
   type MallaUsada,
 } from './reporte-st.calculo.js';
+import { comunasDeRegion } from '../../simulacion/utils/comunas.util.js';
 
 /** Tiendas que se consultan a la vez: cada una son dos lecturas y una simulación */
 export const TIENDAS_A_LA_VEZ = 3;
@@ -645,7 +646,12 @@ export class ReporteStService {
       if (!sim)
         return { fecha: null, agenda: null, error: 'Falta configurar la simulación (almacén y SKU).', pendiente: true };
       if (!t.distrito || (!t.region && !esCodigoDistrito(t.distrito)))
-        return { fecha: null, agenda: null, error: 'Falta la región y el distrito de la tienda.', pendiente: true };
+        return {
+          fecha: null,
+          agenda: null,
+          error: 'Falta la región y la comuna (o distrito) de la tienda.',
+          pendiente: true,
+        };
       try {
         const { ids, consultado } = await idsDe<IdsSimulacionSt>(
           firmaSimulacion(t, sim.almacen),
@@ -735,14 +741,12 @@ export class ReporteStService {
     );
     for (const r of orden) {
       const detalle = await region(r.id);
-      for (const p of detalle.provinces ?? []) {
-        const comuna = (p.communes ?? []).find(
-          (c) => c.identifier === codigo || c.code === codigo || c.code === String(Number(codigo)),
-        );
-        if (comuna) return { r, comuna };
-      }
+      const hallada = comunasDeRegion(detalle).find(
+        ({ comuna: c }) => c.identifier === codigo || c.code === codigo || c.code === String(Number(codigo)),
+      );
+      if (hallada) return { r, comuna: hallada.comuna };
     }
-    throw new Error(`No hay ningún distrito con el código ${codigo} en Ripley.`);
+    throw new Error(`No hay ninguna comuna o distrito con el código ${codigo} en Ripley.`);
   }
 
   // ───────── Lead time: la malla y la fecha teórica ─────────
@@ -869,17 +873,30 @@ function elegir<A extends { nombre: string; typeOfService?: string | null }>(
 const hayNombres = (nombres: string[]) =>
   nombres.length ? ` Hay: ${nombres.slice(0, 6).join(', ')}${nombres.length > 6 ? '…' : ''}.` : ' No tiene ninguna.';
 
-/** Un distrito de la región por su nombre (o su id), desempatando con la provincia si la hay */
+/**
+ * Un distrito (o la comuna, en Chile) de la región por su nombre o su id,
+ * desempatando con la provincia si la hay. Chile no tiene provincias: la que
+ * venga escrita no se tiene en cuenta.
+ */
 function comunaDe(region: RegionDetalle, nombre: string, provincia: string, id?: string): Comuna {
-  const provincias = (region.provinces ?? []).filter((p) => !provincia || plano(p.name) === plano(provincia));
-  if (provincia && !provincias.length) throw new Error(`No hay ninguna provincia "${provincia}" en ${region.name}.`);
-  const comunas = provincias
-    .flatMap((p) => p.communes ?? [])
+  const todas = comunasDeRegion(region);
+  const conProvincia = todas.some((x) => x.provincia);
+  const deLaProvincia =
+    provincia && conProvincia ? todas.filter((x) => x.provincia && plano(x.provincia) === plano(provincia)) : todas;
+  if (provincia && conProvincia && !deLaProvincia.length)
+    throw new Error(`No hay ninguna provincia "${provincia}" en ${region.name}.`);
+  const comunas = deLaProvincia
+    .map((x) => x.comuna)
     .filter((c) => (id ? c.id === id : plano(c.name) === plano(nombre)));
+  const que = conProvincia ? 'distrito' : 'comuna';
   if (!comunas.length)
-    throw new Error(`No hay ningún distrito "${nombre}" en ${region.name}${provincia ? `, ${provincia}` : ''}.`);
+    throw new Error(
+      `No hay ${conProvincia ? 'ningún' : 'ninguna'} ${que} "${nombre}" en ${region.name}${provincia && conProvincia ? `, ${provincia}` : ''}.`,
+    );
   if (comunas.length > 1)
-    throw new Error(`Hay ${comunas.length} distritos "${nombre}" en ${region.name}: indica la provincia.`);
+    throw new Error(
+      `Hay ${comunas.length} ${que}s "${nombre}" en ${region.name}${conProvincia ? ': indica la provincia' : ''}.`,
+    );
   return comunas[0];
 }
 

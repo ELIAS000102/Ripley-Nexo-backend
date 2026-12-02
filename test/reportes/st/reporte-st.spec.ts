@@ -839,6 +839,33 @@ describe('El reporte', () => {
     );
   });
 
+  it('Chile va de la región a la comuna: las comunas sueltas, sin provincias, por nombre o por código', async () => {
+    // Así responde Ripley en Chile: provinces vacío y las comunas en communes
+    const magallanes = {
+      id: 'r-12',
+      name: 'Magallanes',
+      provinces: [],
+      communes: [{ id: 'c-pa', name: 'Punta Arenas', code: '12101', identifier: '12101', province: null }],
+    };
+    for (const datos of [
+      { region: 'Magallanes', provincia: 'Magallanes', distrito: 'Punta Arenas' },
+      { region: '', provincia: '', distrito: '12101' },
+    ]) {
+      const m = montar();
+      m.simulacion.regionDetalle.mockResolvedValue(magallanes as never);
+      m.simulacion.listarRegiones.mockResolvedValue([{ id: 'r-12', nombre: 'Magallanes', code: '12' }] as never);
+      const r = await m.servicio.generar({
+        pais: 'CL',
+        configuracion: configuracion({ grupos: [{ nombre: 'Sur', tiendas: [tiendaCfg('10096', datos)] }] }),
+        hoy: HOY,
+      });
+      expect(r.grupos[0].tiendas[0].fechas.despachoReal).toBe('2026-11-04');
+      expect(m.simulacion.simularResuelto).toHaveBeenCalledWith(
+        expect.objectContaining({ comuna: expect.objectContaining({ id: 'c-pa' }) }),
+      );
+    }
+  });
+
   it('anota cada petición a Ripley de cada tienda, en orden, con cómo salió y de dónde salieron sus ids', async () => {
     const m = montar();
     const vistas: PeticionSt[][] = [];

@@ -181,3 +181,89 @@ describe('El distrito que se manda a Ripley', () => {
     expect(post).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Chile va de la región a la comuna: el detalle de la región trae
+ * `provinces: []` y las comunas sueltas en `communes`. Sin mirarlas, el panel
+ * se quedaba sin distritos y no había forma de simular.
+ */
+const METROPOLITANA = {
+  id: '5d2f5046ce78551883139de5',
+  name: 'Metropolitana de Santiago',
+  code: '13',
+  provinces: [],
+  communes: [
+    {
+      id: '5d2f88d540ae9d7f94e5ad3b',
+      name: 'Santiago',
+      code: '13101',
+      identifier: '13101',
+      province: null,
+      region: '5d2f5046ce78551883139de5',
+    },
+    {
+      id: '5d2f88d640ae9d7f94e5ad5b',
+      name: 'Puente Alto',
+      code: '13201',
+      identifier: '13201',
+      province: null,
+      region: '5d2f5046ce78551883139de5',
+    },
+  ],
+};
+
+describe('Chile: región y comuna, sin provincias', () => {
+  it('las comunas de la región se listan sin pedir provincia', async () => {
+    const { servicio } = armar(METROPOLITANA);
+
+    const comunas = await servicio.listarDistritos(METROPOLITANA.id, undefined, 'CL');
+
+    expect(comunas.map((c) => c.nombre)).toEqual(['Puente Alto', 'Santiago']);
+  });
+
+  it('no tiene provincias que elegir', async () => {
+    const { servicio } = armar(METROPOLITANA);
+
+    expect(await servicio.listarProvincias(METROPOLITANA.id, 'CL')).toEqual([]);
+  });
+
+  it('aplanadas, van sin provincia', async () => {
+    const { servicio } = armar(METROPOLITANA);
+
+    const comunas = await servicio.listarDistritosDeRegion(METROPOLITANA.id, 'CL');
+
+    expect(comunas).toContainEqual({
+      id: '5d2f88d640ae9d7f94e5ad5b',
+      nombre: 'Puente Alto',
+      code: '13201',
+      provincia: null,
+    });
+  });
+
+  it('se simula con el id de la comuna y su identifier, como el simulador de Ripley', async () => {
+    const { servicio, enviado } = armar(METROPOLITANA);
+
+    await servicio.simular({
+      ...PETICION,
+      pais: 'CL',
+      deliveryMethod: 'RT',
+      regionId: METROPOLITANA.id,
+      communeId: '5d2f88d640ae9d7f94e5ad5b',
+    } as unknown as SimularDto);
+
+    expect(enviado()).toMatchObject({
+      commune: '5d2f88d640ae9d7f94e5ad5b',
+      localityCode: '13201',
+      country: 'CL',
+      region: { id: METROPOLITANA.id, code: '13' },
+    });
+  });
+
+  it('en Perú, sin provincia salen todos los distritos de la región', async () => {
+    const { servicio } = armar(CALLAO);
+
+    const distritos = await servicio.listarDistritos(CALLAO.id, undefined, 'PE');
+
+    expect(distritos.map((d) => d.nombre)).toEqual(['Bellavista', 'Callao']);
+  });
+});
