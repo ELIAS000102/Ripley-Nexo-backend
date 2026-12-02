@@ -227,7 +227,6 @@ const tiendaCfg = (codigo: string, extra: Partial<TiendaCfgSt> = {}): TiendaCfgS
   region: 'Magallanes',
   provincia: '',
   distrito: 'Punta Arenas',
-  recepcionDesde: null,
   ...extra,
 });
 
@@ -238,24 +237,24 @@ describe('La configuración, con códigos y nombres como el G12', () => {
         {
           nombre: ' Sur ',
           recepcionDesde: '2',
-          tiendas: [{ ...tiendaCfg('10096'), nombre: ' Punta Arenas ', recepcionDesde: 7 }],
+          tiendas: [{ ...tiendaCfg('10096'), nombre: ' Punta Arenas ', recepcionDesde: 7 } as TiendaCfgSt],
         },
       ],
       simulacion: { almacen: '10095', sku: '2000123', metodo: 'rt', servicio: 'st' },
     });
     expect(ok.errores).toEqual([]);
     expect(ok.configuracion).toMatchObject({
-      version: 3,
-      semanas: 4,
+      version: 4,
       grupoLeadtimeId: null,
       simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
-      grupos: [
-        { nombre: 'Sur', recepcionDesde: 2, tiendas: [{ codigo: '10096', nombre: 'Punta Arenas', recepcionDesde: 7 }] },
-      ],
+      grupos: [{ nombre: 'Sur', tiendas: [{ codigo: '10096', nombre: 'Punta Arenas' }] }],
     });
+    // Las semanas y el «recepción desde» ya no van en la configuración: todo se lee desde hoy
+    expect(ok.configuracion).not.toHaveProperty('semanas');
+    expect(ok.configuracion.grupos[0]).not.toHaveProperty('recepcionDesde');
+    expect(ok.configuracion.grupos[0].tiendas[0]).not.toHaveProperty('recepcionDesde');
 
     const mal = normalizarConfiguracionSt({
-      semanas: 12,
       grupos: [
         { nombre: 'RM', tiendas: [tiendaCfg('10002', { agendaRecepcion: '' })] },
         { nombre: 'rm', tiendas: [tiendaCfg('10002', { origen: 'CD' })] },
@@ -263,7 +262,6 @@ describe('La configuración, con códigos y nombres como el G12', () => {
       bloqueos: [{ codigo: '10002', tipo: 'vacaciones', desde: '2026-10-20', hasta: '2026-10-19' }],
     });
     expect(mal.errores).toEqual([
-      'Las semanas van de 1 a 8.',
       'RM, tienda 10002: falta la agenda de recepción.',
       'El grupo "rm" está dos veces.',
       'rm, tienda 10002: el origen de la transferencia es el código de la sucursal (10095).',
@@ -307,11 +305,12 @@ describe('La configuración, con códigos y nombres como el G12', () => {
         },
       ],
     };
-    const { configuracion: v3 } = aConfiguracionActual(v2);
-    expect(v3.version).toBe(3);
-    expect(v3.pickingRt).toEqual([{ grupo: 'RM', codigo: '10012', nombre: 'Tienda 10012', agenda: 'Tienda 10012' }]);
-    expect(v3.pickingDt).toEqual([]);
-    expect(v3.grupos[0].tiendas[0]).not.toHaveProperty('agendaRt');
+    const { configuracion: v4 } = aConfiguracionActual(v2);
+    expect(v4.version).toBe(4);
+    expect(v4.pickingRt).toEqual([{ grupo: 'RM', codigo: '10012', nombre: 'Tienda 10012', agenda: 'Tienda 10012' }]);
+    expect(v4.pickingDt).toEqual([]);
+    expect(v4.grupos[0].tiendas[0]).not.toHaveProperty('agendaRt');
+    expect(v4).not.toHaveProperty('semanas');
   });
 
   it('la de antes (ids elegidos en el panel) pasa a códigos y nombres, y sus ids quedan como semillas', () => {
@@ -350,7 +349,6 @@ describe('La configuración, con códigos y nombres como el G12', () => {
       region: 'Magallanes',
       provincia: '',
       distrito: 'Punta Arenas',
-      recepcionDesde: null,
     });
     expect(configuracion.simulacion).toEqual({
       almacen: '10095',
@@ -367,18 +365,13 @@ describe('La configuración, con códigos y nombres como el G12', () => {
 
   it('se exporta a Excel y se vuelve a importar igual (los ids en gris se ignoran)', async () => {
     const c: ConfiguracionSt = {
-      version: 3,
+      version: 4,
       grupoLeadtimeId: 'a0000000-0000-4000-8000-000000000001',
-      semanas: 3,
       simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
       bloqueos: [{ codigo: '10096', tipo: 'feriado', desde: '2026-12-08', hasta: '2026-12-08', nota: 'Inmaculada' }],
       grupos: [
-        { nombre: 'RM', recepcionDesde: 1, tiendas: [tiendaCfg('10002', { region: '', distrito: '' })] },
-        {
-          nombre: 'Sur',
-          recepcionDesde: 2,
-          tiendas: [tiendaCfg('10096', { provincia: 'Magallanes', recepcionDesde: 7 })],
-        },
+        { nombre: 'RM', tiendas: [tiendaCfg('10002', { region: '', distrito: '' })] },
+        { nombre: 'Sur', tiendas: [tiendaCfg('10096', { provincia: 'Magallanes' })] },
       ],
       pickingRt: [{ grupo: 'RM', codigo: '10002', nombre: 'Tienda 10002', agenda: 'Tienda 10002' }],
       pickingDt: [],
@@ -583,18 +576,11 @@ describe('El reporte', () => {
     return { servicio, catalogos, recepciones, transferencias, simulacion, datos, pickings };
   }
   const configuracion = (extra: Partial<ConfiguracionSt> = {}): ConfiguracionSt => ({
-    version: 3,
+    version: 4,
     grupoLeadtimeId: 'g-st',
-    semanas: 3,
     simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
     bloqueos: [{ codigo: '10096', tipo: 'inventario', desde: '2026-10-26', hasta: '2026-10-27' }],
-    grupos: [
-      {
-        nombre: 'Sur',
-        recepcionDesde: 2,
-        tiendas: [tiendaCfg('10096', { nombre: 'Punta Arenas', recepcionDesde: 7 })],
-      },
-    ],
+    grupos: [{ nombre: 'Sur', tiendas: [tiendaCfg('10096', { nombre: 'Punta Arenas' })] }],
     pickingRt: [],
     pickingDt: [],
     ...extra,
@@ -606,10 +592,14 @@ describe('El reporte', () => {
       pais: 'CL',
       configuracion: configuracion(),
       hoy: HOY,
+      semanas: 3,
       usuarioEmail: 'u@ripley.cl',
     });
 
+    // Desde hoy, las semanas que se pidieron al actualizar
+    expect(r.parametros).toMatchObject({ hoy: '2026-10-12', semanas: 3 });
     expect(r.parametros.fechas).toHaveLength(21);
+    expect(r.parametros.fechas[0]).toBe('2026-10-12');
     expect(m.catalogos.capacidadesDeRecepcion).toHaveBeenCalledWith('cr-10096', 'CL', '12-10-2026');
     // Todas las capacidades se piden de hoy en adelante
     expect(m.catalogos.capacidadesDeTransferencia).toHaveBeenCalledWith('ct-10096', 'CL', '12-10-2026');
@@ -620,7 +610,6 @@ describe('El reporte', () => {
       recepcion: { fecha: '2026-10-26', etiqueta: 'A' },
     });
     expect(t.recepcion.dias[14]).toMatchObject({ fecha: '2026-10-26', transferencias: [{ fecha: '2026-10-15' }] });
-    expect(t.recepcionDesde).toBe('2026-10-19');
     // Lead time da el 26, que es inventario: pasa al lunes 2. El simulador da el 4
     expect(t.fechas).toMatchObject({
       malla: 'Valle',
@@ -700,9 +689,7 @@ describe('El reporte', () => {
       pais: 'CL',
       configuracion: configuracion({
         simulacion: null,
-        grupos: [
-          { nombre: 'Sur', recepcionDesde: 2, tiendas: [tiendaCfg('10096', { agendaRecepcion: 'Recepción Navidad' })] },
-        ],
+        grupos: [{ nombre: 'Sur', tiendas: [tiendaCfg('10096', { agendaRecepcion: 'Recepción Navidad' })] }],
       }),
       hoy: HOY,
     });
@@ -729,7 +716,7 @@ describe('El reporte', () => {
     });
     const r = await m.servicio.generar({
       pais: 'CL',
-      configuracion: configuracion({ grupos: [{ nombre: 'RM', recepcionDesde: 1, tiendas }] }),
+      configuracion: configuracion({ grupos: [{ nombre: 'RM', tiendas }] }),
       hoy: HOY,
     });
     expect(r.cobertura.caida).toBe(true);
@@ -745,7 +732,7 @@ describe('El reporte', () => {
     const r = await m.servicio.generar({
       pais: 'CL',
       configuracion: configuracion({
-        grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }],
+        grupos: [{ nombre: 'Sur', tiendas: [tienda] }],
         pickingRt: [{ grupo: 'Sur', codigo: '10096', nombre: 'Punta Arenas', agenda: 'Tienda 10096' }],
         pickingDt: [{ grupo: '', codigo: '10096', nombre: 'Punta Arenas', agenda: 'Tienda 10096' }],
       }),
@@ -758,7 +745,11 @@ describe('El reporte', () => {
     expect(pasos).toEqual(['1 Sur', '2 Picking RT', '3 Picking DT']);
     expect(m.catalogos.capacidadesDePicking).toHaveBeenCalledWith('rt-10096', 'CL', '12-10-2026');
     expect(m.catalogos.capacidadesDePicking).toHaveBeenCalledWith('dt-10096', 'CL', '12-10-2026');
-    const rt = r.picking.pickingRt;
+    const rt = r.picking!.pickingRt;
+    // Los pickings, en días desde hoy (7 por defecto)
+    expect(r.picking).toMatchObject({ hoy: '2026-10-12', dias: 7 });
+    expect(r.picking!.fechas).toHaveLength(7);
+    expect(rt.grupos[0].tiendas[0].agenda.dias).toHaveLength(7);
     expect(rt.grupos.map((g) => g.nombre)).toEqual(['Sur']);
     expect(rt.grupos[0].tiendas[0].agenda.servicio).toBe('RT');
     expect(rt.grupos[0].tiendas[0].agenda.dias.slice(0, 2)).toMatchObject([
@@ -767,12 +758,58 @@ describe('El reporte', () => {
     ]);
     expect(rt.totales[0]).toMatchObject({ asignado: 40, utilizado: 10, abiertas: 1 });
     // Sin grupo: «Sin grupo»
-    expect(r.picking.pickingDt.grupos[0].nombre).toBe('Sin grupo');
-    expect(r.picking.pickingDt.grupos[0].tiendas[0].agenda.dias.every((d) => d === null)).toBe(true);
+    expect(r.picking!.pickingDt.grupos[0].nombre).toBe('Sin grupo');
+    expect(r.picking!.pickingDt.grupos[0].tiendas[0].agenda.dias.every((d) => d === null)).toBe(true);
     // Sin agenda de transferencia no se lee: sale vacía y no cuenta como fallo
     expect(m.transferencias.listarAgendas).not.toHaveBeenCalled();
     expect(r.grupos[0].tiendas[0].transferencia.dias.every((d) => d === null)).toBe(true);
     expect(r.cobertura.fallidas).toEqual([]);
+  });
+
+  it('actualiza por partes: solo los pickings deja las tiendas del ST como estaban, y al revés', async () => {
+    const m = montar();
+    const tienda = tiendaCfg('10096', { nombre: 'Punta Arenas', agendaTransferencia: '' });
+    const cfg = configuracion({
+      grupos: [{ nombre: 'Sur', tiendas: [tienda] }],
+      pickingRt: [{ grupo: 'Sur', codigo: '10096', nombre: 'Punta Arenas', agenda: 'Tienda 10096' }],
+    });
+    const todo = await m.servicio.generar({ pais: 'CL', configuracion: cfg, hoy: HOY, semanas: 2, dias: 5 });
+    expect(todo.parametros.fechas).toHaveLength(14);
+    expect(todo.picking!.fechas).toHaveLength(5);
+
+    m.catalogos.capacidadesDeRecepcion.mockClear();
+    m.catalogos.capacidadesDePicking.mockClear();
+    const soloPicking = await m.servicio.generar({
+      pais: 'CL',
+      configuracion: cfg,
+      hoy: '2026-10-13',
+      alcance: 'picking',
+      dias: 10,
+      anterior: todo,
+    });
+    expect(m.catalogos.capacidadesDeRecepcion).not.toHaveBeenCalled();
+    expect(m.catalogos.capacidadesDePicking).toHaveBeenCalledWith('rt-10096', 'CL', '13-10-2026');
+    expect(soloPicking.parametros).toBe(todo.parametros);
+    expect(soloPicking.grupos).toBe(todo.grupos);
+    expect(soloPicking.picking).toMatchObject({ hoy: '2026-10-13', dias: 10 });
+
+    m.catalogos.capacidadesDePicking.mockClear();
+    const soloSt = await m.servicio.generar({
+      pais: 'CL',
+      configuracion: cfg,
+      hoy: '2026-10-14',
+      alcance: 'st',
+      semanas: 1,
+      anterior: soloPicking,
+    });
+    expect(m.catalogos.capacidadesDePicking).not.toHaveBeenCalled();
+    expect(soloSt.parametros).toMatchObject({ hoy: '2026-10-14', semanas: 1 });
+    expect(soloSt.picking).toBe(soloPicking.picking);
+
+    // Sin reporte guardado, una parte sola actualiza todo
+    m.catalogos.capacidadesDeRecepcion.mockClear();
+    await m.servicio.generar({ pais: 'CL', configuracion: cfg, hoy: HOY, alcance: 'picking' });
+    expect(m.catalogos.capacidadesDeRecepcion).toHaveBeenCalled();
   });
 
   it('el distrito puede ir con su código (el IDENTIFIER del Excel): no hace falta la región', async () => {
@@ -791,7 +828,7 @@ describe('El reporte', () => {
     const tienda = tiendaCfg('10096', { region: '', distrito: '12101' });
     const r = await m.servicio.generar({
       pais: 'CL',
-      configuracion: configuracion({ grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }] }),
+      configuracion: configuracion({ grupos: [{ nombre: 'Sur', tiendas: [tienda] }] }),
       hoy: HOY,
     });
     // Se busca primero en la región que empieza igual (la 12)
@@ -809,7 +846,7 @@ describe('El reporte', () => {
     await m.servicio.generar({
       pais: 'CL',
       configuracion: configuracion({
-        grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }],
+        grupos: [{ nombre: 'Sur', tiendas: [tienda] }],
         pickingRt: [{ grupo: 'Sur', codigo: '10096', nombre: 'Tienda 10096', agenda: 'Tienda 10096' }],
       }),
       hoy: HOY,
@@ -837,12 +874,11 @@ describe('El reporte', () => {
 
 describe('Los ids de las agendas elegidas en el editor', () => {
   const c: ConfiguracionSt = {
-    version: 3,
+    version: 4,
     grupoLeadtimeId: null,
-    semanas: 4,
     simulacion: null,
     bloqueos: [],
-    grupos: [{ nombre: 'RM', recepcionDesde: 1, tiendas: [tiendaCfg('10012')] }],
+    grupos: [{ nombre: 'RM', tiendas: [tiendaCfg('10012')] }],
     pickingRt: [{ grupo: 'RM', codigo: '10012', nombre: 'Parque Arauco', agenda: 'Parque Arauco' }],
     pickingDt: [],
   };

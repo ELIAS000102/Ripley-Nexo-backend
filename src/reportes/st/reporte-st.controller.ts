@@ -23,7 +23,11 @@ import { hoyEnPais } from '../../nucleo/fechas.js';
 import { ActualizadorStService } from './actualizador-st.service.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
 import { DatosStService } from './datos-st.service.js';
-import { GuardarConfiguracionStQueryDto, ListarActualizacionesStDto } from './dto/reporte-st.dto.js';
+import {
+  GuardarConfiguracionStQueryDto,
+  LanzarActualizacionStDto,
+  ListarActualizacionesStDto,
+} from './dto/reporte-st.dto.js';
 
 const TIPO_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const TAMANO_MAXIMO = 1024 * 1024;
@@ -57,12 +61,19 @@ export class ReporteStController {
     return this.actualizador.estado(query.pais ?? 'PE');
   }
 
-  /** POST /reportes/st/actualizaciones?pais=CL → toma el turno y actualiza en segundo plano; 409 si otra persona actualiza */
+  /**
+   * POST /reportes/st/actualizaciones?pais=CL[&alcance=todo|st|picking][&semanas=4][&dias=7] →
+   * toma el turno y actualiza en segundo plano; 409 si otra persona actualiza
+   */
   @Auditar('reporte-st.actualizar')
   @Post('actualizaciones')
   @HttpCode(200)
-  async lanzar(@Usuario() usuario: UsuarioAutenticado, @Query() query: PaisDto) {
-    return this.actualizador.lanzar(usuario, query.pais ?? 'PE');
+  async lanzar(@Usuario() usuario: UsuarioAutenticado, @Query() query: LanzarActualizacionStDto) {
+    return this.actualizador.lanzar(usuario, query.pais ?? 'PE', {
+      alcance: query.alcance,
+      semanas: query.semanas,
+      dias: query.dias,
+    });
   }
 
   /** POST /reportes/st/actualizaciones/:id/cancelar?pais=CL */

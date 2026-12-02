@@ -7,9 +7,9 @@ import type { ConfiguracionSt, IdsAgendaSt, TablaPickingSt } from './interfaces/
  * La configuración del Reporte ST en un Excel, como la del G12: para guardarla,
  * revisarla o editarla a mano y volver a importarla.
  *
- * - **General**: el grupo de Lead time (por su nombre), las semanas y con qué
- *   se simula la fecha real.
- * - **Grupos**: el orden de los grupos y desde qué día se lee su recepción.
+ * - **General**: el grupo de Lead time (por su nombre) y con qué se simula la
+ *   fecha real. Las semanas y los días se eligen en el panel al actualizar.
+ * - **Grupos**: el orden de los grupos.
  * - **Tiendas**: una fila por tienda del ST, con códigos y nombres de agenda.
  *   A la derecha, en gris, los ids de Ripley guardados, que al importar se ignoran.
  * - **Picking RT** y **Picking DT**: sus tiendas, aparte de las del ST.
@@ -32,7 +32,6 @@ const COLUMNAS_TIENDAS: Array<[keyof ConfiguracionSt['grupos'][number]['tiendas'
     ['region', 'Región', 20],
     ['provincia', 'Provincia', 20],
     ['distrito', 'Distrito', 22],
-    ['recepcionDesde', 'Recepción desde', 16],
   ];
 const COLUMNAS_IDS: Array<[string, number]> = [
   ['Id agenda recepción', 26],
@@ -84,7 +83,7 @@ export async function configuracionStAXlsx(
     ],
     [
       'General',
-      'El grupo de Lead time por su nombre, tal cual. Semanas: de 1 a 8. La simulación da la fecha real: almacén, SKU, método, servicio y canal.',
+      'El grupo de Lead time por su nombre, tal cual. La simulación da la fecha real: almacén, SKU, método, servicio y canal.',
     ],
     [
       'Tiendas',
@@ -112,7 +111,6 @@ export async function configuracionStAXlsx(
   const s = c.simulacion;
   [
     ['Grupo de Lead time', grupoLeadtime ?? ''],
-    ['Semanas', c.semanas],
     ['Almacén', s?.almacen ?? ''],
     ['SKU', s?.sku ?? ''],
     ['Método', s?.metodo ?? 'RT'],
@@ -121,11 +119,8 @@ export async function configuracionStAXlsx(
   ].forEach((f) => general.addRow(f));
 
   const grupos = libro.addWorksheet('Grupos');
-  cabecera(grupos, [
-    ['Grupo', 30],
-    ['Recepción desde', 16],
-  ]);
-  c.grupos.forEach((g) => grupos.addRow([g.nombre, g.recepcionDesde ?? '']));
+  cabecera(grupos, [['Grupo', 30]]);
+  c.grupos.forEach((g) => grupos.addRow([g.nombre]));
 
   const hoja = libro.addWorksheet('Tiendas');
   cabecera(
@@ -216,16 +211,14 @@ export async function xlsxAConfiguracionSt(
 
   if (!hojaDe('Tiendas')) errores.push('Falta la hoja "Tiendas": exporta la configuración desde Nexo y edítala ahí.');
   const general = new Map(filas('General').map((f) => [soloPalabras(f.dato), f.valor ?? '']));
-  const ordenGrupos = filas('Grupos').map((f) => ({
-    nombre: f.grupo ?? '',
-    recepcionDesde: f['recepcion desde'] ?? '',
-  }));
-  const grupos = new Map<string, { nombre: string; recepcionDesde: unknown; tiendas: Record<string, unknown>[] }>();
+  // Un Excel de antes trae «Semanas» y «Recepción desde»: se ignoran, todo se lee desde hoy
+  const ordenGrupos = filas('Grupos').map((f) => ({ nombre: f.grupo ?? '' }));
+  const grupos = new Map<string, { nombre: string; tiendas: Record<string, unknown>[] }>();
   for (const g of ordenGrupos) if (g.nombre.trim()) grupos.set(soloPalabras(g.nombre), { ...g, tiendas: [] });
   for (const f of filas('Tiendas')) {
     const nombreGrupo = f.grupo ?? '';
     const clave = soloPalabras(nombreGrupo);
-    if (!grupos.has(clave)) grupos.set(clave, { nombre: nombreGrupo, recepcionDesde: '', tiendas: [] });
+    if (!grupos.has(clave)) grupos.set(clave, { nombre: nombreGrupo, tiendas: [] });
     grupos.get(clave)!.tiendas.push({
       codigo: f.codigo,
       nombre: f.nombre,
@@ -237,7 +230,6 @@ export async function xlsxAConfiguracionSt(
       region: f.region,
       provincia: f.provincia,
       distrito: f.distrito,
-      recepcionDesde: f['recepcion desde'],
     });
   }
   // Los pickings, de sus hojas; sin ellas (un Excel de antes) salen de las columnas RT y DT de «Tiendas»
@@ -252,7 +244,6 @@ export async function xlsxAConfiguracionSt(
       : undefined;
   return {
     entrada: {
-      semanas: general.get('semanas') || undefined,
       simulacion: {
         almacen: general.get('almacen'),
         sku: general.get('sku'),

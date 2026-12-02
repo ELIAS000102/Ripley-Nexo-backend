@@ -20,11 +20,14 @@ import {
   firmaRecepcion,
   firmaSimulacion,
   firmaTransferencia,
+  DIAS_PICKING_POR_DEFECTO,
   NOMBRE_PICKING,
+  SEMANAS_POR_DEFECTO,
 } from './configuracion-st.js';
 import { DatosStService, type FilaIdsSt } from './datos-st.service.js';
 import type {
   AgendaReporte,
+  AlcanceSt,
   BloqueoSt,
   ConfiguracionSt,
   DiaSt,
@@ -37,6 +40,7 @@ import type {
   ModoMalla,
   PeticionSt,
   PickingReporteSt,
+  PickingsSt,
   ReporteSt,
   SimulacionCfgSt,
   TablaPickingSt,
@@ -65,6 +69,19 @@ const ORDEN_TIPOS: PeticionSt['tipo'][] = ['recepcion', 'transferencia', 'simula
 const TABLAS_PICKING: TablaPickingSt[] = ['pickingRt', 'pickingDt'];
 const SERVICIO_PICKING: Record<TablaPickingSt, 'RT' | 'DT'> = { pickingRt: 'RT', pickingDt: 'DT' };
 
+/** Sin las tiendas del ST no hace falta Lead time */
+const SIN_TEORICAS = { porCodigo: new Map<string, FechasDeCodigo>(), error: null };
+
+/**
+ * Lo que de verdad se actualiza: una parte sola necesita el reporte guardado
+ * para el resto; sin él (o si no trae los pickings como ahora), todo.
+ */
+export function alcanceEfectivo(pedido: AlcanceSt | undefined, anterior: ReporteSt | null): AlcanceSt {
+  if (!pedido || pedido === 'todo' || !anterior) return 'todo';
+  if (pedido === 'picking' && !anterior.parametros) return 'todo';
+  return pedido;
+}
+
 /** La API corporativa no responde: insistir con el resto solo llena el log */
 const NO_RESPONDE = /no está respondiendo|No se pudo contactar/;
 
@@ -88,6 +105,13 @@ export interface PedidoReporteSt {
   usuarioEmail?: string | null;
   actualizacionId?: string | null;
   hoy?: string;
+  /** Qué se actualiza (todo, por defecto); lo demás se toma de `anterior` */
+  alcance?: AlcanceSt;
+  /** Semanas de las tiendas del ST y días de los pickings, desde hoy */
+  semanas?: number;
+  dias?: number;
+  /** El reporte guardado: de él salen las partes que no se actualizan */
+  anterior?: ReporteSt | null;
   /**
    * Se llama al terminar cada tienda, con lo que se le pidió a Ripley; si
    * devuelve false, se deja de preguntar.
@@ -128,23 +152,31 @@ export class ReporteStService {
   async generar(p: PedidoReporteSt): Promise<ReporteSt> {
     const { pais, configuracion: c } = p;
     const hoy = p.hoy ?? hoyEnPais(pais);
-    const fechas = ventanaFechas(hoy, c.semanas * 7);
+    const anterior = p.anterior ?? null;
+    const alcance = alcanceEfectivo(p.alcance, anterior);
+    const conSt = alcance !== 'picking';
+    const conPicking = alcance !== 'st';
+    const semanas = p.semanas ?? SEMANAS_POR_DEFECTO;
+    const diasPicking = p.dias ?? DIAS_PICKING_POR_DEFECTO;
+    const fechas = ventanaFechas(hoy, semanas * 7);
+    const fechasPicking = ventanaFechas(hoy, diasPicking);
     // Todas las capacidades se piden de hoy en adelante
     const desdeHoy = isoToRipleyDate(hoy);
-    const todas = c.grupos.flatMap((g) =>
-      g.tiendas.map((t) => ({ t, grupo: g.nombre, desde: t.recepcionDesde ?? g.recepcionDesde ?? 1 })),
-    );
-    const pickings = TABLAS_PICKING.flatMap((tabla) => (c[tabla] ?? []).map((t) => ({ tabla, t })));
+    const todas = conSt ? c.grupos.flatMap((g) => g.tiendas.map((t) => ({ t, grupo: g.nombre }))) : [];
+    const pickings = conPicking ? TABLAS_PICKING.flatMap((tabla) => (c[tabla] ?? []).map((t) => ({ tabla, t }))) : [];
     const [mallas, guardados, teoricas] = await Promise.all([
-      this.mallasDelPais(pais, c.grupoLeadtimeId),
+      conSt ? this.mallasDelPais(pais, c.grupoLeadtimeId) : null,
       this.datos.cargarIds(pais),
-      this.fechasDeLeadtime(pais, c.grupoLeadtimeId, hoy),
+      conSt ? this.fechasDeLeadtime(pais, c.grupoLeadtimeId, hoy) : SIN_TEORICAS,
     ]);
     this.logger.log(
-      `Reporte ST de ${pais}: ${todas.length} tienda(s) y ${pickings.length} picking(s), ${fechas[0]} a ${fechas.at(-1)}`,
+      `Reporte ST de ${pais} (${alcance}): ${todas.length} tienda(s) en ${semanas} semana(s) y ${pickings.length} picking(s) en ${diasPicking} día(s), desde ${hoy}`,
     );
 
-    const fallidas: ReporteSt['cobertura']['fallidas'] = [];
+    // Las fallas de la parte que no se actualiza se quedan
+    const esDePicking = (f: { agenda: string }) => f.agenda === 'pickingRt' || f.agenda === 'pickingDt';
+    const fallidas: ReporteSt['cobertura']['fallidas'] =
+      alcance === 'todo' ? [] : (anterior?.cobertura.fallidas ?? []).filter((f) => esDePicking(f) === conSt);
     if (teoricas.error) fallidas.push({ codigo: '—', agenda: 'leadtime', error: teoricas.error });
     let caida = false;
     const nuevos: FilaIdsSt[] = [];
@@ -205,6 +237,7 @@ export class ReporteStService {
      */
     const leer = async (
       anotar: Anotar,
+      rango: string[],
       codigo: string,
       tabla: TablaSt,
       pedido: PeticionSt['pedido'],
@@ -235,7 +268,7 @@ export class ReporteStService {
       try {
         const dias = (await capacidades(ids))?.capacityByDayArray ?? [];
         const porDia = porFecha(dias);
-        const enRango = fechas.filter((f) => porDia.has(f)).length;
+        const enRango = rango.filter((f) => porDia.has(f)).length;
         anotar(
           tabla,
           { ...pedido, agenda: ids.nombre, servicio: ids.servicio ?? pedido.servicio ?? null },
@@ -269,7 +302,7 @@ export class ReporteStService {
     await enLotes(
       todas.map((x, indice) => ({ ...x, indice })),
       TIENDAS_A_LA_VEZ,
-      async ({ t, grupo, desde, indice }) => {
+      async ({ t, grupo, indice }) => {
         if (parar) return;
         const peticiones: PeticionSt[] = [];
         const anotar = anotador(
@@ -284,6 +317,7 @@ export class ReporteStService {
         const [rec, tra] = await Promise.all([
           leer(
             anotar,
+            fechas,
             t.codigo,
             'recepcion',
             { codigo: t.codigo, servicio: 'ST', agenda: t.agendaRecepcion },
@@ -295,6 +329,7 @@ export class ReporteStService {
           t.agendaTransferencia
             ? leer(
                 anotar,
+                fechas,
                 t.codigo,
                 'transferencia',
                 { origen: t.origen, destino: t.codigo, agenda: t.agendaTransferencia },
@@ -309,12 +344,13 @@ export class ReporteStService {
         if (tra && typeof tra.dias === 'string')
           fallidas.push({ codigo: t.codigo, agenda: 'transferencia', error: tra.dias });
 
-        const mallaTienda = mallas.valle.get(t.codigo) ?? null;
+        const m = mallas!;
+        const mallaTienda = m.valle.get(t.codigo) ?? null;
         const { mallaEn, mallaDeRecepcion, candidatas } = mallasDeTienda(
           pais,
           t.codigo,
           mallaTienda,
-          mallas.eventos,
+          m.eventos,
           'auto',
         );
         const cruce = cruzarAgendas(
@@ -326,7 +362,7 @@ export class ReporteStService {
           mallaDeRecepcion,
         );
 
-        const teorica = fechaTeorica(t.codigo, teoricas.porCodigo.get(t.codigo), mallas, c.bloqueos, teoricas.error);
+        const teorica = fechaTeorica(t.codigo, teoricas.porCodigo.get(t.codigo), m, c.bloqueos, teoricas.error);
         const sim = c.simulacion;
         const pedidoSim = {
           almacen: sim?.almacen ?? null,
@@ -357,7 +393,7 @@ export class ReporteStService {
           codigo: t.codigo,
           nombre: t.nombre,
           malla: mallaTienda,
-          eventos: eventosDe(t.codigo, mallas.eventos),
+          eventos: eventosDe(t.codigo, m.eventos),
           origen: agendaTra?.origen ?? { code: t.origen, nombre: t.origen },
           destino: agendaTra?.destino ?? { code: t.codigo, nombre: t.nombre },
           recepcion: {
@@ -372,7 +408,6 @@ export class ReporteStService {
             dias: cruce.transferencia,
             ...(tra && typeof tra.dias === 'string' ? { error: tra.dias } : {}),
           },
-          recepcionDesde: sumarDias(hoy, desde),
           fechas: {
             ...teorica,
             despachoReal: r.fecha,
@@ -405,6 +440,7 @@ export class ReporteStService {
         );
         const l = await leer(
           anotar,
+          fechasPicking,
           t.codigo,
           tabla,
           { codigo: t.codigo, servicio, agenda: t.agenda },
@@ -418,7 +454,7 @@ export class ReporteStService {
         porPicking.set(`${tabla}|${t.codigo}`, {
           nombre: l.ids?.nombre ?? t.agenda,
           servicio: l.ids?.servicio ?? servicio,
-          dias: fechas.map((f) => porDia.get(f) ?? null),
+          dias: fechasPicking.map((f) => porDia.get(f) ?? null),
           ...(typeof l.dias === 'string' ? { error: l.dias } : {}),
         });
         hechas++;
@@ -457,28 +493,58 @@ export class ReporteStService {
         nombre,
         tiendas,
         totales: totalizar(
-          fechas,
+          fechasPicking,
           tiendas.map((t) => t.agenda.dias),
         ),
       }));
       return {
         grupos: gs,
         totales: totalizar(
-          fechas,
+          fechasPicking,
           gs.flatMap((g) => g.tiendas.map((t) => t.agenda.dias)),
         ),
       };
     };
+    const generado = new Date().toISOString();
+    // La parte que no se actualiza sale tal cual del reporte guardado
+    const st =
+      conSt || !anterior
+        ? {
+            parametros: { pais, hoy, semanas, fechas, generado },
+            malla: mallas!.info,
+            grupos,
+            totales: totales(grupos.flatMap((g) => g.tiendas)),
+            tiendas: todas.length,
+          }
+        : {
+            parametros: anterior.parametros,
+            malla: anterior.malla,
+            grupos: anterior.grupos,
+            totales: anterior.totales,
+            tiendas: anterior.cobertura.tiendas,
+          };
+    const picking: PickingsSt | null = conPicking
+      ? {
+          hoy,
+          dias: diasPicking,
+          fechas: fechasPicking,
+          generado,
+          pickingRt: seccion('pickingRt'),
+          pickingDt: seccion('pickingDt'),
+        }
+      : anterior?.picking && 'fechas' in anterior.picking
+        ? anterior.picking
+        : null;
     return {
-      parametros: { pais, hoy, semanas: c.semanas, fechas },
-      generado: new Date().toISOString(),
+      parametros: st.parametros,
+      generado,
       usuarioEmail: p.usuarioEmail ?? null,
       actualizacionId: p.actualizacionId ?? null,
-      malla: mallas.info,
-      grupos,
-      totales: totales(grupos.flatMap((g) => g.tiendas)),
-      picking: { pickingRt: seccion('pickingRt'), pickingDt: seccion('pickingDt') },
-      cobertura: { tiendas: todas.length, fallidas, caida, idsGuardados, idsConsultados },
+      malla: st.malla,
+      grupos: st.grupos,
+      totales: st.totales,
+      picking,
+      cobertura: { tiendas: st.tiendas, fallidas, caida, idsGuardados, idsConsultados },
     };
   }
 

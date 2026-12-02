@@ -2,10 +2,10 @@ import { BadRequestException, ForbiddenException, Injectable, Logger } from '@ne
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
-import { NOMBRE_PICKING } from './configuracion-st.js';
+import { DIAS_PICKING_POR_DEFECTO, NOMBRE_PICKING, SEMANAS_POR_DEFECTO } from './configuracion-st.js';
 import { DatosStService, type ActualizacionSt, type ResumenPeticionesSt } from './datos-st.service.js';
-import type { PasoSt, PeticionSt, ReporteSt } from './interfaces/reporte-st.interface.js';
-import { ReporteStService, TIENDAS_A_LA_VEZ } from './reporte-st.service.js';
+import type { AlcanceSt, PasoSt, PeticionSt, ReporteSt } from './interfaces/reporte-st.interface.js';
+import { alcanceEfectivo, ReporteStService, TIENDAS_A_LA_VEZ } from './reporte-st.service.js';
 
 /** Cada cuánto da señal de vida una actualización, también mientras espera a Ripley */
 const LATIDO_MS = 30_000;
@@ -44,19 +44,40 @@ export class ActualizadorStService {
     private readonly contexto: ContextoPeticion,
   ) {}
 
-  async lanzar(usuario: UsuarioAutenticado, pais: string): Promise<ActualizacionSt> {
-    const { configuracion, semillas } = await this.configuracion.actual(pais);
-    const pickings = (['pickingRt', 'pickingDt'] as const).filter((t) => configuracion[t]?.length);
+  /**
+   * Toma el turno del país y actualiza. `alcance`: todo, solo las tiendas del
+   * ST o solo los pickings (lo demás se queda como estaba). Sin semanas o días,
+   * los del reporte guardado.
+   */
+  async lanzar(
+    usuario: UsuarioAutenticado,
+    pais: string,
+    o: { alcance?: AlcanceSt; semanas?: number; dias?: number } = {},
+  ): Promise<ActualizacionSt> {
+    const [{ configuracion, semillas }, anterior] = await Promise.all([
+      this.configuracion.actual(pais),
+      this.datos.leerReporte(pais),
+    ]);
+    const alcance = alcanceEfectivo(o.alcance, anterior);
+    const conSt = alcance !== 'picking';
+    const conPicking = alcance !== 'st';
+    const semanas = o.semanas ?? anterior?.parametros?.semanas ?? SEMANAS_POR_DEFECTO;
+    const dias = o.dias ?? anterior?.picking?.dias ?? DIAS_PICKING_POR_DEFECTO;
+    const grupos = conSt ? configuracion.grupos : [];
+    const pickings = conPicking ? (['pickingRt', 'pickingDt'] as const).filter((t) => configuracion[t]?.length) : [];
     const total =
-      configuracion.grupos.reduce((n, g) => n + g.tiendas.length, 0) +
-      pickings.reduce((n, t) => n + configuracion[t].length, 0);
+      grupos.reduce((n, g) => n + g.tiendas.length, 0) + pickings.reduce((n, t) => n + configuracion[t].length, 0);
     if (!total)
       throw new BadRequestException(
-        'El Reporte ST de este país todavía no tiene tiendas: agrégalas en la pestaña "Configuración".',
+        alcance === 'picking'
+          ? 'Los pickings RT y DT de este país todavía no tienen tiendas: agrégalas en "Configuración".'
+          : alcance === 'st'
+            ? 'El Reporte ST de este país todavía no tiene tiendas del ST: agrégalas en "Configuración", "Recepción".'
+            : 'El Reporte ST de este país todavía no tiene tiendas: agrégalas en la pestaña "Configuración".',
       );
     // Un paso por grupo, y uno por picking: el panel enseña cuántas tiendas lleva cada uno
     const pasos: PasoSt[] = [
-      ...configuracion.grupos.map((g, i) => ({
+      ...grupos.map((g, i) => ({
         clave: `g${i}`,
         titulo: g.nombre,
         total: g.tiendas.length,
@@ -80,6 +101,10 @@ export class ActualizadorStService {
         pais,
         configuracion,
         semillas,
+        alcance,
+        semanas,
+        dias,
+        anterior,
         usuarioEmail: usuario.email ?? null,
         actualizacionId: a.id,
         avance: async ({ hechas, codigo, grupo, peticiones }) => {

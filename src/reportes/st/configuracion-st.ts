@@ -22,15 +22,16 @@ export const TIENDAS_MAXIMAS = 100;
 export const BLOQUEOS_MAXIMOS = 300;
 export const SEMANAS_POR_DEFECTO = 4;
 export const SEMANAS_MAXIMAS = 8;
+export const DIAS_PICKING_POR_DEFECTO = 7;
+export const DIAS_PICKING_MAXIMOS = 30;
 
 const CODIGO = /^\d{3,6}$/;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const configuracionVaciaSt = (): ConfiguracionSt => ({
-  version: 3,
+  version: 4,
   grupoLeadtimeId: null,
-  semanas: SEMANAS_POR_DEFECTO,
   simulacion: null,
   bloqueos: [],
   grupos: [],
@@ -58,9 +59,6 @@ function entero(v: unknown, min: number, max: number): number | null {
 export function normalizarConfiguracionSt(entrada: unknown): { configuracion: ConfiguracionSt; errores: string[] } {
   const e = (entrada ?? {}) as Record<string, unknown>;
   const errores: string[] = [];
-
-  const semanas = entero(e.semanas ?? SEMANAS_POR_DEFECTO, 1, SEMANAS_MAXIMAS);
-  if (Number.isNaN(semanas)) errores.push(`Las semanas van de 1 a ${SEMANAS_MAXIMAS}.`);
 
   const grupoLeadtimeId = texto(e.grupoLeadtimeId, 60) || null;
   if (grupoLeadtimeId && !UUID.test(grupoLeadtimeId))
@@ -90,8 +88,6 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
     if (!nombre) errores.push(`${donde}: falta el nombre.`);
     else if (nombres.has(plano(nombre))) errores.push(`El grupo "${nombre}" está dos veces.`);
     nombres.add(plano(nombre));
-    const desde = entero(g.recepcionDesde, 0, 30);
-    if (Number.isNaN(desde)) errores.push(`${donde}: la recepción se lee desde hoy + 0 a 30 días.`);
 
     const tiendas: TiendaCfgSt[] = [];
     for (const [ti, tEntrada] of ((g.tiendas as unknown[]) ?? []).entries()) {
@@ -105,7 +101,6 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
         region: texto(t.region, 120),
         provincia: texto(t.provincia, 120),
         distrito: texto(t.distrito, 120),
-        recepcionDesde: entero(t.recepcionDesde, 0, 30),
       };
       const dondeT = `${nombre || donde}, tienda ${tienda.codigo || ti + 1}`;
       if (!CODIGO.test(tienda.codigo)) errores.push(`${dondeT}: el código son de 3 a 6 cifras.`);
@@ -116,14 +111,13 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
         errores.push(`${dondeT}: el origen de la transferencia es el código de la sucursal (10095).`);
       if (tienda.distrito && !tienda.region && !esCodigoDistrito(tienda.distrito))
         errores.push(`${dondeT}: con el nombre del distrito hace falta la región (o escribe su código, como 08314).`);
-      if (Number.isNaN(tienda.recepcionDesde)) errores.push(`${dondeT}: la recepción se lee desde hoy + 0 a 30 días.`);
       const otro = enGrupo.get(tienda.codigo);
       if (otro !== undefined)
         errores.push(`La tienda ${tienda.codigo} está en "${otro}" y en "${nombre}": solo puede estar en uno.`);
       else enGrupo.set(tienda.codigo, nombre);
       tiendas.push(tienda);
     }
-    grupos.push({ nombre, recepcionDesde: Number.isNaN(desde) ? null : desde, tiendas });
+    grupos.push({ nombre, tiendas });
   }
   if (grupos.length > GRUPOS_MAXIMOS) errores.push(`Son demasiados grupos: el máximo es ${GRUPOS_MAXIMOS}.`);
   if (enGrupo.size > TIENDAS_MAXIMAS) errores.push(`Son demasiadas tiendas: el máximo es ${TIENDAS_MAXIMAS}.`);
@@ -195,9 +189,8 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
 
   return {
     configuracion: {
-      version: 3,
+      version: 4,
       grupoLeadtimeId,
-      semanas: Number.isNaN(semanas) ? SEMANAS_POR_DEFECTO : (semanas ?? SEMANAS_POR_DEFECTO),
       simulacion,
       bloqueos,
       grupos,
@@ -262,14 +255,14 @@ export function aConfiguracionActual(guardada: unknown): {
   const semillas = new Map<string, IdsAgendaSt>();
   if (!guardada) return { configuracion: configuracionVaciaSt(), semillas };
   const version = (guardada as { version?: number }).version;
-  if (version === 3) return { configuracion: guardada as ConfiguracionSt, semillas };
-  // La v2 llevaba los pickings en cada tienda: se pasan a sus listas
-  if (version === 2) return { configuracion: normalizarConfiguracionSt(guardada).configuracion, semillas };
+  if (version === 4) return { configuracion: guardada as ConfiguracionSt, semillas };
+  // La v3 llevaba las semanas y el «recepción desde»; la v2, además, los pickings en cada tienda
+  if (version === 2 || version === 3)
+    return { configuracion: normalizarConfiguracionSt(guardada).configuracion, semillas };
 
   const v1 = guardada as ConfiguracionV1;
   const grupos: GrupoCfgSt[] = (v1.grupos ?? []).map((g) => ({
     nombre: g.nombre,
-    recepcionDesde: g.recepcionDesde ?? null,
     tiendas: g.tiendas.map((t) => {
       const tienda: TiendaCfgSt = {
         codigo: t.codigo,
@@ -280,7 +273,6 @@ export function aConfiguracionActual(guardada: unknown): {
         region: t.lugar?.region ?? '',
         provincia: '',
         distrito: t.lugar?.comuna ?? '',
-        recepcionDesde: t.recepcionDesde ?? null,
       };
       const agenda = (a: AgendaV1): IdsAgendaSt => ({
         scheduleId: a.scheduleId,
@@ -297,9 +289,8 @@ export function aConfiguracionActual(guardada: unknown): {
   }));
   return {
     configuracion: {
-      version: 3,
+      version: 4,
       grupoLeadtimeId: null,
-      semanas: SEMANAS_POR_DEFECTO,
       simulacion:
         v1.simulacion && v1.cd
           ? {

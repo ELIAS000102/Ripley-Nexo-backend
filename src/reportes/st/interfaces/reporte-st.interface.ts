@@ -30,14 +30,10 @@ export interface TiendaCfgSt {
   region: string;
   provincia: string;
   distrito: string;
-  /** Desde cuántos días después de hoy se lee su recepción en la vista resumida (manda sobre la del grupo) */
-  recepcionDesde: number | null;
 }
 
 export interface GrupoCfgSt {
   nombre: string;
-  /** 1 en RM, 2 en provincia… */
-  recepcionDesde: number | null;
   tiendas: TiendaCfgSt[];
 }
 
@@ -71,12 +67,14 @@ export interface BloqueoSt {
   nota?: string | null;
 }
 
+/**
+ * La configuración: qué se lee. Cuántas semanas (ST) y cuántos días (RT y DT)
+ * se piden se elige en el panel al actualizar, y todo se lee desde hoy.
+ */
 export interface ConfiguracionSt {
-  version: 3;
+  version: 4;
   /** El grupo de Lead time (de matrices) que da la malla y la fecha teórica */
   grupoLeadtimeId: string | null;
-  /** Cuántas semanas desde hoy enseña el reporte */
-  semanas: number;
   simulacion: SimulacionCfgSt | null;
   bloqueos: BloqueoSt[];
   /** Las tiendas del ST: su recepción, su transferencia y su simulación */
@@ -212,8 +210,6 @@ export interface TiendaReporte {
   recepcion: AgendaReporte<DiaRecepcionSt>;
   /** Sin agenda de transferencia configurada sale con el nombre vacío y sin días */
   transferencia: AgendaReporte<DiaTransferenciaSt>;
-  /** Desde qué día se enseña su recepción en la vista resumida */
-  recepcionDesde: string;
   fechas: FechasTienda;
 }
 
@@ -240,6 +236,22 @@ export interface PickingReporteSt {
   totales: TotalDia[];
 }
 
+/**
+ * Los pickings RT y DT, aparte de las tiendas del ST y con sus propias fechas:
+ * se pueden actualizar solos, y piden días (no semanas) desde hoy.
+ */
+export interface PickingsSt {
+  hoy: string;
+  dias: number;
+  fechas: string[];
+  generado: string;
+  pickingRt: PickingReporteSt;
+  pickingDt: PickingReporteSt;
+}
+
+/** Qué se actualiza: todo, solo las tiendas del ST, o solo los pickings RT y DT */
+export type AlcanceSt = 'todo' | 'st' | 'picking';
+
 export interface InfoMallaSt {
   cargada: boolean;
   /** Cómo se llama la base en el país: "Valle" en CL, "Regular" en PE */
@@ -253,15 +265,17 @@ export interface InfoMallaSt {
 }
 
 export interface ReporteSt {
-  parametros: { pais: string; hoy: string; semanas: number; fechas: string[] };
+  /** Las tiendas del ST: desde hoy, tantas semanas como se pidieron al actualizar */
+  parametros: { pais: string; hoy: string; semanas: number; fechas: string[]; generado?: string };
+  /** Cuándo se guardó (la versión que ven los paneles), sea cual sea la parte que se actualizó */
   generado: string;
   usuarioEmail: string | null;
   actualizacionId: string | null;
   malla: InfoMallaSt;
   grupos: Array<{ nombre: string; tiendas: TiendaReporte[]; totales: TotalesSt }>;
   totales: TotalesSt;
-  /** Los pickings, aparte de las tiendas del ST */
-  picking: Record<TablaPickingSt, PickingReporteSt>;
+  /** Los pickings, aparte de las tiendas del ST; null en un reporte de antes que no los traía así */
+  picking: PickingsSt | null;
   cobertura: {
     tiendas: number;
     fallidas: Array<{ codigo: string; agenda: TablaSt | 'simulacion' | 'leadtime'; error: string }>;
