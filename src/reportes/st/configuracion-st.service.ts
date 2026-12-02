@@ -20,6 +20,7 @@ import type {
   ConfiguracionSt,
   IdsAgendaSt,
   IdsElegidosSt,
+  TablaPickingSt,
   TablaSt,
   TiendaCfgSt,
 } from './interfaces/reporte-st.interface.js';
@@ -160,12 +161,10 @@ export class ConfiguracionStService {
   }
 }
 
-/** Por cada cosa de una tienda: true si sus ids están guardados, false si se consultan, null si no la tiene */
+/** Por cada cosa de una tienda del ST: true si sus ids están guardados, false si se consultan, null si no la tiene */
 export interface IdsDeTiendaSt {
   recepcion: boolean;
   transferencia: boolean | null;
-  pickingRt: boolean | null;
-  pickingDt: boolean | null;
   simulacion: boolean | null;
 }
 
@@ -183,8 +182,6 @@ export function resumenIds(c: ConfiguracionSt, ids: Map<string, unknown>) {
     const de: IdsDeTiendaSt = {
       recepcion: ids.has(firmaRecepcion(t)),
       transferencia: t.agendaTransferencia ? ids.has(firmaTransferencia(t)) : null,
-      pickingRt: t.agendaRt ? ids.has(firmaPicking(t.codigo, 'RT', t.agendaRt)) : null,
-      pickingDt: t.agendaDt ? ids.has(firmaPicking(t.codigo, 'DT', t.agendaDt)) : null,
       simulacion: sim,
     };
     porTienda[t.codigo] = de;
@@ -195,10 +192,31 @@ export function resumenIds(c: ConfiguracionSt, ids: Map<string, unknown>) {
       }
   }
   const conIds = Object.values(porTienda).filter((d) => Object.values(d).every((v) => v !== false)).length;
-  return { tiendas: tiendas.length, conIds, porConsultar: tiendas.length - conIds, items, guardados, porTienda };
+  // Los pickings: por tienda, si su agenda tiene los ids guardados
+  const porPicking = {} as Record<TablaPickingSt, Record<string, boolean>>;
+  for (const tabla of TABLAS_PICKING) {
+    porPicking[tabla] = {};
+    for (const t of c[tabla] ?? []) {
+      const ok = ids.has(firmaPicking(t.codigo, SERVICIO[tabla], t.agenda));
+      porPicking[tabla][t.codigo] = ok;
+      items++;
+      if (ok) guardados++;
+    }
+  }
+  return {
+    tiendas: tiendas.length,
+    conIds,
+    porConsultar: tiendas.length - conIds,
+    items,
+    guardados,
+    porTienda,
+    porPicking,
+  };
 }
 
 const TABLAS: TablaSt[] = ['recepcion', 'transferencia', 'pickingRt', 'pickingDt'];
+const TABLAS_PICKING: TablaPickingSt[] = ['pickingRt', 'pickingDt'];
+const SERVICIO: Record<TablaPickingSt, 'RT' | 'DT'> = { pickingRt: 'RT', pickingDt: 'DT' };
 const texto = (v: unknown, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
 
 /**
@@ -209,17 +227,24 @@ const texto = (v: unknown, max = 200) => (typeof v === 'string' && v.trim() ? v.
 export function idsElegidos(c: ConfiguracionSt, entrada: unknown, ahora: string): FilaIdsSt[] {
   if (!Array.isArray(entrada)) return [];
   const tiendas = new Map(c.grupos.flatMap((g) => g.tiendas).map((t) => [t.codigo, t]));
+  const deLaLista = (tabla: TablaPickingSt) => new Map((c[tabla] ?? []).map((t) => [t.codigo, t.agenda]));
+  const pickings: Record<TablaPickingSt, Map<string, string>> = {
+    pickingRt: deLaLista('pickingRt'),
+    pickingDt: deLaLista('pickingDt'),
+  };
   const filas = new Map<string, FilaIdsSt>();
   for (const e of entrada.slice(0, 500) as Partial<IdsElegidosSt>[]) {
-    const t = typeof e?.codigo === 'string' ? tiendas.get(e.codigo.trim()) : undefined;
+    const cod = typeof e?.codigo === 'string' ? e.codigo.trim() : '';
     const tabla = TABLAS.find((x) => x === e?.tabla);
     const i = (e?.ids ?? {}) as Partial<IdsAgendaSt>;
     const scheduleId = texto(i.scheduleId, 80);
     const nombre = texto(i.nombre);
-    if (!t || !tabla || !scheduleId || !nombre) continue;
-    const agenda = agendaDe(t, tabla);
+    if (!cod || !tabla || !scheduleId || !nombre) continue;
+    const esPicking = tabla === 'pickingRt' || tabla === 'pickingDt';
+    const t = tiendas.get(cod);
+    const agenda = esPicking ? pickings[tabla].get(cod) : t && agendaDe(t, tabla);
     if (!agenda || plano(agenda) !== plano(nombre)) continue;
-    const capacityId = tabla === 'pickingRt' || tabla === 'pickingDt' ? scheduleId : texto(i.capacityId, 80);
+    const capacityId = esPicking ? scheduleId : texto(i.capacityId, 80);
     if (!capacityId) continue;
     const lado = (l: unknown) => {
       const x = l as { code?: unknown; nombre?: unknown } | null | undefined;
@@ -232,12 +257,11 @@ export function idsElegidos(c: ConfiguracionSt, entrada: unknown, ahora: string)
       servicio: texto(i.servicio, 20) ?? (tabla === 'pickingRt' ? 'RT' : tabla === 'pickingDt' ? 'DT' : null),
       ...(tabla === 'transferencia' ? { origen: lado(i.origen), destino: lado(i.destino) } : {}),
     };
-    const firma =
-      tabla === 'recepcion'
-        ? firmaRecepcion(t)
-        : tabla === 'transferencia'
-          ? firmaTransferencia(t)
-          : firmaPicking(t.codigo, tabla === 'pickingRt' ? 'RT' : 'DT', agenda);
+    const firma = esPicking
+      ? firmaPicking(cod, SERVICIO[tabla], agenda)
+      : tabla === 'recepcion'
+        ? firmaRecepcion(t!)
+        : firmaTransferencia(t!);
     filas.set(firma, {
       firma,
       tipo: tabla.startsWith('picking') ? 'picking' : (tabla as 'recepcion' | 'transferencia'),
@@ -248,11 +272,5 @@ export function idsElegidos(c: ConfiguracionSt, entrada: unknown, ahora: string)
   return [...filas.values()];
 }
 
-const agendaDe = (t: TiendaCfgSt, tabla: TablaSt) =>
-  tabla === 'recepcion'
-    ? t.agendaRecepcion
-    : tabla === 'transferencia'
-      ? t.agendaTransferencia
-      : tabla === 'pickingRt'
-        ? t.agendaRt
-        : t.agendaDt;
+const agendaDe = (t: TiendaCfgSt, tabla: 'recepcion' | 'transferencia') =>
+  tabla === 'recepcion' ? t.agendaRecepcion : t.agendaTransferencia;

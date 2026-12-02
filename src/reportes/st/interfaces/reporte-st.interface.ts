@@ -2,8 +2,10 @@ import type { Dia, ParMalla } from '../../../lead_time/matrices/interfaces/matri
 
 /** Las dos agendas que se cruzan por cada tienda */
 export type Vista = 'recepcion' | 'transferencia';
-/** Las cuatro agendas de una tienda: las dos que se cruzan con la malla y sus dos pickings */
-export type TablaSt = Vista | 'pickingRt' | 'pickingDt';
+/** Los dos pickings, que van aparte de las tiendas del ST */
+export type TablaPickingSt = 'pickingRt' | 'pickingDt';
+/** Las cuatro agendas que se leen: las dos que se cruzan con la malla y los dos pickings */
+export type TablaSt = Vista | TablaPickingSt;
 
 /* ───────── La configuración (como el G12: con códigos y nombres, los ids aparte) ───────── */
 
@@ -20,9 +22,6 @@ export interface TiendaCfgSt {
   origen: string;
   /** El nombre de la agenda de transferencia que llega a la tienda ("": no se lee) */
   agendaTransferencia: string;
-  /** Los nombres de sus agendas de picking de retiro en tienda y de despacho ("": no tiene) */
-  agendaRt: string;
-  agendaDt: string;
   /**
    * Dónde está, para el simulador: los nombres de Ripley ("" si falta). El
    * distrito puede ser su código (el IDENTIFIER del Excel, "08314"): entonces
@@ -40,6 +39,18 @@ export interface GrupoCfgSt {
   /** 1 en RM, 2 en provincia… */
   recepcionDesde: number | null;
   tiendas: TiendaCfgSt[];
+}
+
+/**
+ * Una tienda de un picking (RT o DT). Los pickings van aparte de las tiendas
+ * del ST: cada uno con su lista, agrupada por la columna «grupo».
+ */
+export interface TiendaPickingSt {
+  grupo: string;
+  codigo: string;
+  nombre: string;
+  /** El nombre de su agenda de picking en Ripley (suele ser el de la tienda) */
+  agenda: string;
 }
 
 /** Con qué se simula la fecha real: retiro en tienda (RT), servicio ST, desde el almacén */
@@ -61,14 +72,18 @@ export interface BloqueoSt {
 }
 
 export interface ConfiguracionSt {
-  version: 2;
+  version: 3;
   /** El grupo de Lead time (de matrices) que da la malla y la fecha teórica */
   grupoLeadtimeId: string | null;
   /** Cuántas semanas desde hoy enseña el reporte */
   semanas: number;
   simulacion: SimulacionCfgSt | null;
   bloqueos: BloqueoSt[];
+  /** Las tiendas del ST: su recepción, su transferencia y su simulación */
   grupos: GrupoCfgSt[];
+  /** Los pickings de retiro en tienda y de despacho, cada uno con sus tiendas */
+  pickingRt: TiendaPickingSt[];
+  pickingDt: TiendaPickingSt[];
 }
 
 /* ───────── Los ids de Ripley guardados (st_ids) ───────── */
@@ -197,9 +212,6 @@ export interface TiendaReporte {
   recepcion: AgendaReporte<DiaRecepcionSt>;
   /** Sin agenda de transferencia configurada sale con el nombre vacío y sin días */
   transferencia: AgendaReporte<DiaTransferenciaSt>;
-  /** Sus pickings de retiro en tienda (RT) y de despacho (DT); `null` si no los tiene */
-  pickingRt: AgendaReporte<DiaSt> | null;
-  pickingDt: AgendaReporte<DiaSt> | null;
   /** Desde qué día se enseña su recepción en la vista resumida */
   recepcionDesde: string;
   fechas: FechasTienda;
@@ -216,7 +228,17 @@ export interface TotalDia {
   abiertas: number;
 }
 
-export type TotalesSt = Record<TablaSt, TotalDia[]>;
+export type TotalesSt = Record<Vista, TotalDia[]>;
+
+/** Un picking en el reporte: sus tiendas por grupo, con los totales de cada grupo y el general */
+export interface PickingReporteSt {
+  grupos: Array<{
+    nombre: string;
+    tiendas: Array<{ codigo: string; nombre: string; agenda: AgendaReporte<DiaSt> }>;
+    totales: TotalDia[];
+  }>;
+  totales: TotalDia[];
+}
 
 export interface InfoMallaSt {
   cargada: boolean;
@@ -238,6 +260,8 @@ export interface ReporteSt {
   malla: InfoMallaSt;
   grupos: Array<{ nombre: string; tiendas: TiendaReporte[]; totales: TotalesSt }>;
   totales: TotalesSt;
+  /** Los pickings, aparte de las tiendas del ST */
+  picking: Record<TablaPickingSt, PickingReporteSt>;
   cobertura: {
     tiendas: number;
     fallidas: Array<{ codigo: string; agenda: TablaSt | 'simulacion' | 'leadtime'; error: string }>;

@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, Logger } from '@ne
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
+import { NOMBRE_PICKING } from './configuracion-st.js';
 import { DatosStService, type ActualizacionSt, type ResumenPeticionesSt } from './datos-st.service.js';
 import type { PasoSt, PeticionSt, ReporteSt } from './interfaces/reporte-st.interface.js';
 import { ReporteStService, TIENDAS_A_LA_VEZ } from './reporte-st.service.js';
@@ -45,19 +46,31 @@ export class ActualizadorStService {
 
   async lanzar(usuario: UsuarioAutenticado, pais: string): Promise<ActualizacionSt> {
     const { configuracion, semillas } = await this.configuracion.actual(pais);
-    const total = configuracion.grupos.reduce((n, g) => n + g.tiendas.length, 0);
+    const pickings = (['pickingRt', 'pickingDt'] as const).filter((t) => configuracion[t]?.length);
+    const total =
+      configuracion.grupos.reduce((n, g) => n + g.tiendas.length, 0) +
+      pickings.reduce((n, t) => n + configuracion[t].length, 0);
     if (!total)
       throw new BadRequestException(
         'El Reporte ST de este país todavía no tiene tiendas: agrégalas en la pestaña "Configuración".',
       );
-    // Un paso por grupo: el panel enseña cuántas tiendas lleva cada uno
-    const pasos: PasoSt[] = configuracion.grupos.map((g, i) => ({
-      clave: `g${i}`,
-      titulo: g.nombre,
-      total: g.tiendas.length,
-      hechas: 0,
-      errores: 0,
-    }));
+    // Un paso por grupo, y uno por picking: el panel enseña cuántas tiendas lleva cada uno
+    const pasos: PasoSt[] = [
+      ...configuracion.grupos.map((g, i) => ({
+        clave: `g${i}`,
+        titulo: g.nombre,
+        total: g.tiendas.length,
+        hechas: 0,
+        errores: 0,
+      })),
+      ...pickings.map((t) => ({
+        clave: t,
+        titulo: NOMBRE_PICKING[t],
+        total: configuracion[t].length,
+        hechas: 0,
+        errores: 0,
+      })),
+    ];
     const a = await this.datos.crear(pais, usuario, total, pasos);
     this.estados.delete(pais);
     const resumen: ResumenPeticionesSt = { total: 0, error: 0, sinDatos: 0, omitidas: 0 };

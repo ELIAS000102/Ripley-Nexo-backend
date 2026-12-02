@@ -5,7 +5,9 @@ import type {
   GrupoCfgSt,
   IdsAgendaSt,
   SimulacionCfgSt,
+  TablaPickingSt,
   TiendaCfgSt,
+  TiendaPickingSt,
 } from './interfaces/reporte-st.interface.js';
 
 /*
@@ -26,13 +28,17 @@ const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const configuracionVaciaSt = (): ConfiguracionSt => ({
-  version: 2,
+  version: 3,
   grupoLeadtimeId: null,
   semanas: SEMANAS_POR_DEFECTO,
   simulacion: null,
   bloqueos: [],
   grupos: [],
+  pickingRt: [],
+  pickingDt: [],
 });
+
+export const NOMBRE_PICKING: Record<TablaPickingSt, string> = { pickingRt: 'Picking RT', pickingDt: 'Picking DT' };
 
 const texto = (v: unknown, max = 160) =>
   String(v ?? '')
@@ -96,8 +102,6 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
         agendaRecepcion: texto(t.agendaRecepcion),
         origen: codigo(t.origen),
         agendaTransferencia: texto(t.agendaTransferencia),
-        agendaRt: texto(t.agendaRt),
-        agendaDt: texto(t.agendaDt),
         region: texto(t.region, 120),
         provincia: texto(t.provincia, 120),
         distrito: texto(t.distrito, 120),
@@ -124,6 +128,49 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
   if (grupos.length > GRUPOS_MAXIMOS) errores.push(`Son demasiados grupos: el máximo es ${GRUPOS_MAXIMOS}.`);
   if (enGrupo.size > TIENDAS_MAXIMAS) errores.push(`Son demasiadas tiendas: el máximo es ${TIENDAS_MAXIMAS}.`);
 
+  // Los pickings van aparte. Una configuración de antes los traía en cada tienda (agendaRt, agendaDt)
+  const deTiendas = (clave: 'agendaRt' | 'agendaDt') =>
+    ((e.grupos as unknown[]) ?? []).flatMap((g) =>
+      (((g as Record<string, unknown>)?.tiendas as unknown[]) ?? [])
+        .map((t) => t as Record<string, unknown>)
+        .filter((t) => texto(t?.[clave]))
+        .map((t) => ({
+          grupo: (g as Record<string, unknown>).nombre,
+          codigo: t.codigo,
+          nombre: t.nombre,
+          agenda: t[clave],
+        })),
+    );
+  const picking = (tabla: TablaPickingSt): TiendaPickingSt[] => {
+    const lista = Array.isArray(e[tabla])
+      ? (e[tabla] as unknown[])
+      : deTiendas(tabla === 'pickingRt' ? 'agendaRt' : 'agendaDt');
+    const vistos = new Set<string>();
+    const r: TiendaPickingSt[] = [];
+    for (const [i, x] of lista.entries()) {
+      const t = (x ?? {}) as Record<string, unknown>;
+      const tienda: TiendaPickingSt = {
+        grupo: texto(t.grupo, 80),
+        codigo: codigo(t.codigo),
+        nombre: texto(t.nombre),
+        agenda: texto(t.agenda),
+      };
+      const donde = `${NOMBRE_PICKING[tabla]}, tienda ${tienda.codigo || i + 1}`;
+      if (!CODIGO.test(tienda.codigo)) errores.push(`${donde}: el código son de 3 a 6 cifras.`);
+      if (!tienda.nombre) errores.push(`${donde}: falta el nombre.`);
+      if (!tienda.agenda) errores.push(`${donde}: falta la agenda.`);
+      if (vistos.has(tienda.codigo))
+        errores.push(`${NOMBRE_PICKING[tabla]}: la tienda ${tienda.codigo} está dos veces.`);
+      vistos.add(tienda.codigo);
+      r.push(tienda);
+    }
+    if (r.length > TIENDAS_MAXIMAS)
+      errores.push(`${NOMBRE_PICKING[tabla]}: son demasiadas tiendas, el máximo es ${TIENDAS_MAXIMAS}.`);
+    return r;
+  };
+  const pickingRt = picking('pickingRt');
+  const pickingDt = picking('pickingDt');
+
   const bloqueos: BloqueoSt[] = [];
   for (const [bi, bEntrada] of ((e.bloqueos as unknown[]) ?? []).entries()) {
     const b = (bEntrada ?? {}) as Record<string, unknown>;
@@ -148,12 +195,14 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
 
   return {
     configuracion: {
-      version: 2,
+      version: 3,
       grupoLeadtimeId,
       semanas: Number.isNaN(semanas) ? SEMANAS_POR_DEFECTO : (semanas ?? SEMANAS_POR_DEFECTO),
       simulacion,
       bloqueos,
       grupos,
+      pickingRt,
+      pickingDt,
     },
     errores,
   };
@@ -212,7 +261,10 @@ export function aConfiguracionActual(guardada: unknown): {
 } {
   const semillas = new Map<string, IdsAgendaSt>();
   if (!guardada) return { configuracion: configuracionVaciaSt(), semillas };
-  if ((guardada as { version?: number }).version === 2) return { configuracion: guardada as ConfiguracionSt, semillas };
+  const version = (guardada as { version?: number }).version;
+  if (version === 3) return { configuracion: guardada as ConfiguracionSt, semillas };
+  // La v2 llevaba los pickings en cada tienda: se pasan a sus listas
+  if (version === 2) return { configuracion: normalizarConfiguracionSt(guardada).configuracion, semillas };
 
   const v1 = guardada as ConfiguracionV1;
   const grupos: GrupoCfgSt[] = (v1.grupos ?? []).map((g) => ({
@@ -225,8 +277,6 @@ export function aConfiguracionActual(guardada: unknown): {
         agendaRecepcion: t.recepcion.nombre,
         origen: t.transferencia.origen?.code ?? v1.cd?.codigo ?? '',
         agendaTransferencia: t.transferencia.nombre,
-        agendaRt: '',
-        agendaDt: '',
         region: t.lugar?.region ?? '',
         provincia: '',
         distrito: t.lugar?.comuna ?? '',
@@ -247,7 +297,7 @@ export function aConfiguracionActual(guardada: unknown): {
   }));
   return {
     configuracion: {
-      version: 2,
+      version: 3,
       grupoLeadtimeId: null,
       semanas: SEMANAS_POR_DEFECTO,
       simulacion:
@@ -262,6 +312,8 @@ export function aConfiguracionActual(guardada: unknown): {
           : null,
       bloqueos: v1.bloqueos ?? [],
       grupos,
+      pickingRt: [],
+      pickingDt: [],
     },
     semillas,
   };

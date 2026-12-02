@@ -224,8 +224,6 @@ const tiendaCfg = (codigo: string, extra: Partial<TiendaCfgSt> = {}): TiendaCfgS
   agendaRecepcion: `Recepción ${codigo}`,
   origen: '10095',
   agendaTransferencia: `CD a ${codigo}`,
-  agendaRt: '',
-  agendaDt: '',
   region: 'Magallanes',
   provincia: '',
   distrito: 'Punta Arenas',
@@ -247,7 +245,7 @@ describe('La configuración, con códigos y nombres como el G12', () => {
     });
     expect(ok.errores).toEqual([]);
     expect(ok.configuracion).toMatchObject({
-      version: 2,
+      version: 3,
       semanas: 4,
       grupoLeadtimeId: null,
       simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
@@ -273,6 +271,47 @@ describe('La configuración, con códigos y nombres como el G12', () => {
       'Inventarios y feriados, fila 1: el tipo es "inventario" o "feriado".',
       'Inventarios y feriados, fila 1: termina antes de empezar.',
     ]);
+  });
+
+  it('los pickings van aparte, cada uno con sus tiendas; la de antes los traía en cada tienda', () => {
+    const { configuracion, errores } = normalizarConfiguracionSt({
+      grupos: [],
+      pickingRt: [
+        { grupo: ' RM ', codigo: '10012', nombre: 'Parque Arauco', agenda: 'Tienda 10012' },
+        { grupo: 'RM', codigo: '10012', nombre: 'Otra vez', agenda: 'X' },
+      ],
+      pickingDt: [{ grupo: '', codigo: '1', nombre: '', agenda: '' }],
+    });
+    expect(configuracion.pickingRt[0]).toEqual({
+      grupo: 'RM',
+      codigo: '10012',
+      nombre: 'Parque Arauco',
+      agenda: 'Tienda 10012',
+    });
+    expect(errores).toEqual([
+      'Picking RT: la tienda 10012 está dos veces.',
+      'Picking DT, tienda 1: el código son de 3 a 6 cifras.',
+      'Picking DT, tienda 1: falta el nombre.',
+      'Picking DT, tienda 1: falta la agenda.',
+    ]);
+
+    // La v2: las agendas RT y DT de cada tienda del ST pasan a sus listas, con el grupo de la tienda
+    const v2 = {
+      version: 2,
+      semanas: 4,
+      grupos: [
+        {
+          nombre: 'RM',
+          recepcionDesde: 1,
+          tiendas: [{ ...tiendaCfg('10012'), agendaRt: 'Tienda 10012', agendaDt: '' }],
+        },
+      ],
+    };
+    const { configuracion: v3 } = aConfiguracionActual(v2);
+    expect(v3.version).toBe(3);
+    expect(v3.pickingRt).toEqual([{ grupo: 'RM', codigo: '10012', nombre: 'Tienda 10012', agenda: 'Tienda 10012' }]);
+    expect(v3.pickingDt).toEqual([]);
+    expect(v3.grupos[0].tiendas[0]).not.toHaveProperty('agendaRt');
   });
 
   it('la de antes (ids elegidos en el panel) pasa a códigos y nombres, y sus ids quedan como semillas', () => {
@@ -308,8 +347,6 @@ describe('La configuración, con códigos y nombres como el G12', () => {
       agendaRecepcion: 'Recepción PA',
       origen: '10095',
       agendaTransferencia: 'CD a PA',
-      agendaRt: '',
-      agendaDt: '',
       region: 'Magallanes',
       provincia: '',
       distrito: 'Punta Arenas',
@@ -330,7 +367,7 @@ describe('La configuración, con códigos y nombres como el G12', () => {
 
   it('se exporta a Excel y se vuelve a importar igual (los ids en gris se ignoran)', async () => {
     const c: ConfiguracionSt = {
-      version: 2,
+      version: 3,
       grupoLeadtimeId: 'a0000000-0000-4000-8000-000000000001',
       semanas: 3,
       simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
@@ -343,6 +380,8 @@ describe('La configuración, con códigos y nombres como el G12', () => {
           tiendas: [tiendaCfg('10096', { provincia: 'Magallanes', recepcionDesde: 7 })],
         },
       ],
+      pickingRt: [{ grupo: 'RM', codigo: '10002', nombre: 'Tienda 10002', agenda: 'Tienda 10002' }],
+      pickingDt: [],
     };
     const ids = new Map([
       [firmaRecepcion(c.grupos[0].tiendas[0]), { scheduleId: 'r-1', capacityId: 'cr-1', nombre: 'x', servicio: null }],
@@ -544,7 +583,7 @@ describe('El reporte', () => {
     return { servicio, catalogos, recepciones, transferencias, simulacion, datos, pickings };
   }
   const configuracion = (extra: Partial<ConfiguracionSt> = {}): ConfiguracionSt => ({
-    version: 2,
+    version: 3,
     grupoLeadtimeId: 'g-st',
     semanas: 3,
     simulacion: { almacen: '10095', sku: '2000123', metodo: 'RT', servicio: 'ST', canal: 'TVI' },
@@ -556,6 +595,8 @@ describe('El reporte', () => {
         tiendas: [tiendaCfg('10096', { nombre: 'Punta Arenas', recepcionDesde: 7 })],
       },
     ],
+    pickingRt: [],
+    pickingDt: [],
     ...extra,
   });
 
@@ -570,8 +611,8 @@ describe('El reporte', () => {
 
     expect(r.parametros.fechas).toHaveLength(21);
     expect(m.catalogos.capacidadesDeRecepcion).toHaveBeenCalledWith('cr-10096', 'CL', '12-10-2026');
-    // Las transferencias, desde 40 días antes: la recepción de los primeros días la alimenta una anterior
-    expect(m.catalogos.capacidadesDeTransferencia).toHaveBeenCalledWith('ct-10096', 'CL', '02-09-2026');
+    // Todas las capacidades se piden de hoy en adelante
+    expect(m.catalogos.capacidadesDeTransferencia).toHaveBeenCalledWith('ct-10096', 'CL', '12-10-2026');
     const t = r.grupos[0].tiendas[0];
     expect(t.transferencia.dias[3]).toMatchObject({
       fecha: '2026-10-15',
@@ -697,32 +738,40 @@ describe('El reporte', () => {
     expect(r.grupos[0].tiendas[4].recepcion.error).toMatch(/No se consultó/);
   });
 
-  it('lee el picking RT y DT por nombre y servicio (se llaman igual que la tienda) y los suma por grupo', async () => {
+  it('lee el picking RT y DT aparte de las tiendas del ST, por nombre y servicio, y los suma por grupo', async () => {
     const m = montar();
-    const tienda = tiendaCfg('10096', {
-      nombre: 'Punta Arenas',
-      agendaRt: 'Tienda 10096',
-      agendaDt: 'Tienda 10096',
-      agendaTransferencia: '',
-    });
+    const tienda = tiendaCfg('10096', { nombre: 'Punta Arenas', agendaTransferencia: '' });
+    const pasos: string[] = [];
     const r = await m.servicio.generar({
       pais: 'CL',
-      configuracion: configuracion({ grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }] }),
+      configuracion: configuracion({
+        grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }],
+        pickingRt: [{ grupo: 'Sur', codigo: '10096', nombre: 'Punta Arenas', agenda: 'Tienda 10096' }],
+        pickingDt: [{ grupo: '', codigo: '10096', nombre: 'Punta Arenas', agenda: 'Tienda 10096' }],
+      }),
       hoy: HOY,
+      avance: ({ hechas, grupo }) => {
+        pasos.push(`${hechas} ${grupo}`);
+        return true;
+      },
     });
-    const t = r.grupos[0].tiendas[0];
+    expect(pasos).toEqual(['1 Sur', '2 Picking RT', '3 Picking DT']);
     expect(m.catalogos.capacidadesDePicking).toHaveBeenCalledWith('rt-10096', 'CL', '12-10-2026');
     expect(m.catalogos.capacidadesDePicking).toHaveBeenCalledWith('dt-10096', 'CL', '12-10-2026');
-    expect(t.pickingRt?.servicio).toBe('RT');
-    expect(t.pickingRt?.dias.slice(0, 2)).toMatchObject([
+    const rt = r.picking.pickingRt;
+    expect(rt.grupos.map((g) => g.nombre)).toEqual(['Sur']);
+    expect(rt.grupos[0].tiendas[0].agenda.servicio).toBe('RT');
+    expect(rt.grupos[0].tiendas[0].agenda.dias.slice(0, 2)).toMatchObject([
       { fecha: '2026-10-12', utilizado: 10, asignado: 40 },
       { fecha: '2026-10-13', porcentaje: 100 },
     ]);
-    expect(t.pickingDt?.dias.every((d) => d === null)).toBe(true);
-    expect(r.totales.pickingRt[0]).toMatchObject({ asignado: 40, utilizado: 10, abiertas: 1 });
+    expect(rt.totales[0]).toMatchObject({ asignado: 40, utilizado: 10, abiertas: 1 });
+    // Sin grupo: «Sin grupo»
+    expect(r.picking.pickingDt.grupos[0].nombre).toBe('Sin grupo');
+    expect(r.picking.pickingDt.grupos[0].tiendas[0].agenda.dias.every((d) => d === null)).toBe(true);
     // Sin agenda de transferencia no se lee: sale vacía y no cuenta como fallo
     expect(m.transferencias.listarAgendas).not.toHaveBeenCalled();
-    expect(t.transferencia.dias.every((d) => d === null)).toBe(true);
+    expect(r.grupos[0].tiendas[0].transferencia.dias.every((d) => d === null)).toBe(true);
     expect(r.cobertura.fallidas).toEqual([]);
   });
 
@@ -756,23 +805,25 @@ describe('El reporte', () => {
   it('anota cada petición a Ripley de cada tienda, en orden, con cómo salió y de dónde salieron sus ids', async () => {
     const m = montar();
     const vistas: PeticionSt[][] = [];
-    const tienda = tiendaCfg('10096', { agendaRt: 'Tienda 10096', agendaDt: '' });
+    const tienda = tiendaCfg('10096');
     await m.servicio.generar({
       pais: 'CL',
-      configuracion: configuracion({ grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }] }),
+      configuracion: configuracion({
+        grupos: [{ nombre: 'Sur', recepcionDesde: 2, tiendas: [tienda] }],
+        pickingRt: [{ grupo: 'Sur', codigo: '10096', nombre: 'Tienda 10096', agenda: 'Tienda 10096' }],
+      }),
       hoy: HOY,
-      avance: ({ hechas, grupo, peticiones }) => {
-        expect([hechas, grupo]).toEqual([1, 'Sur']);
+      avance: ({ peticiones }) => {
         vistas.push(peticiones);
         return true;
       },
     });
-    const ps = vistas[0].sort((a, b) => a.orden - b.orden);
-    expect(ps.map((x) => [x.tipo, x.estado, x.meta?.ids])).toEqual([
-      ['recepcion', 'ok', 'consultados'],
-      ['transferencia', 'ok', 'consultados'],
-      ['pickingRt', 'ok', 'consultados'],
-      ['simulacion', 'ok', 'consultados'],
+    const ps = vistas.flat().sort((a, b) => a.orden - b.orden);
+    expect(ps.map((x) => [x.tipo, x.estado, x.meta?.ids, x.orden])).toEqual([
+      ['recepcion', 'ok', 'consultados', 1],
+      ['transferencia', 'ok', 'consultados', 2],
+      ['simulacion', 'ok', 'consultados', 3],
+      ['pickingRt', 'ok', 'consultados', 4],
     ]);
     expect(ps[0]).toMatchObject({
       grupo: 'Sur',
@@ -780,20 +831,20 @@ describe('El reporte', () => {
       pedido: { codigo: '10096', servicio: 'ST', agenda: 'Recepción 10096' },
       mensaje: '1 día con capacidad',
     });
-    expect(ps[3].mensaje).toBe('Fecha 2026-11-04 · ST Punta Arenas');
+    expect(ps[2].mensaje).toBe('Fecha 2026-11-04 · ST Punta Arenas');
   });
 });
 
 describe('Los ids de las agendas elegidas en el editor', () => {
   const c: ConfiguracionSt = {
-    version: 2,
+    version: 3,
     grupoLeadtimeId: null,
     semanas: 4,
     simulacion: null,
     bloqueos: [],
-    grupos: [
-      { nombre: 'RM', recepcionDesde: 1, tiendas: [tiendaCfg('10012', { agendaRt: 'Parque Arauco', agendaDt: '' })] },
-    ],
+    grupos: [{ nombre: 'RM', recepcionDesde: 1, tiendas: [tiendaCfg('10012')] }],
+    pickingRt: [{ grupo: 'RM', codigo: '10012', nombre: 'Parque Arauco', agenda: 'Parque Arauco' }],
+    pickingDt: [],
   };
 
   it('se guardan con la firma de la tienda solo si el nombre es el de la agenda configurada', () => {
@@ -834,13 +885,8 @@ describe('Los ids de las agendas elegidas en el editor', () => {
   it('el editor sabe qué ids tiene guardados cada tienda', () => {
     const t = c.grupos[0].tiendas[0];
     const r = resumenIds(c, new Map([[firmaRecepcion(t), {}]]));
-    expect(r.porTienda['10012']).toEqual({
-      recepcion: true,
-      transferencia: false,
-      pickingRt: false,
-      pickingDt: null,
-      simulacion: null,
-    });
+    expect(r.porTienda['10012']).toEqual({ recepcion: true, transferencia: false, simulacion: null });
+    expect(r.porPicking).toEqual({ pickingRt: { '10012': false }, pickingDt: {} });
     expect(r).toMatchObject({ tiendas: 1, conIds: 0, porConsultar: 1, items: 3, guardados: 1 });
   });
 });

@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { soloPalabras } from '../../nucleo/texto.js';
-import { firmaRecepcion, firmaTransferencia } from './configuracion-st.js';
-import type { ConfiguracionSt, IdsAgendaSt } from './interfaces/reporte-st.interface.js';
+import { firmaPicking, firmaRecepcion, firmaTransferencia, NOMBRE_PICKING } from './configuracion-st.js';
+import type { ConfiguracionSt, IdsAgendaSt, TablaPickingSt } from './interfaces/reporte-st.interface.js';
 
 /**
  * La configuración del Reporte ST en un Excel, como la del G12: para guardarla,
@@ -10,8 +10,10 @@ import type { ConfiguracionSt, IdsAgendaSt } from './interfaces/reporte-st.inter
  * - **General**: el grupo de Lead time (por su nombre), las semanas y con qué
  *   se simula la fecha real.
  * - **Grupos**: el orden de los grupos y desde qué día se lee su recepción.
- * - **Tiendas**: una fila por tienda, con códigos y nombres de agenda. A la
- *   derecha, en gris, los ids de Ripley guardados, que al importar se ignoran.
+ * - **Tiendas**: una fila por tienda del ST, con códigos y nombres de agenda.
+ *   A la derecha, en gris, los ids de Ripley guardados, que al importar se ignoran.
+ * - **Picking RT** y **Picking DT**: sus tiendas, aparte de las del ST.
+ *   Un Excel de antes, con las agendas RT y DT en «Tiendas», también se lee.
  * - **Inventarios y feriados**.
  */
 
@@ -27,8 +29,6 @@ const COLUMNAS_TIENDAS: Array<[keyof ConfiguracionSt['grupos'][number]['tiendas'
     ['agendaRecepcion', 'Agenda de recepción', 34],
     ['origen', 'Origen', 10],
     ['agendaTransferencia', 'Agenda de transferencia', 34],
-    ['agendaRt', 'Agenda RT', 30],
-    ['agendaDt', 'Agenda DT', 30],
     ['region', 'Región', 20],
     ['provincia', 'Provincia', 20],
     ['distrito', 'Distrito', 22],
@@ -88,7 +88,11 @@ export async function configuracionStAXlsx(
     ],
     [
       'Tiendas',
-      'Una fila por tienda. Las agendas (recepción ST, transferencia, picking RT y DT), con su nombre como en Ripley; la transferencia, el RT y el DT son opcionales. Origen: el código de la sucursal de la que sale la transferencia. Región, provincia y distrito: los del simulador; el distrito puede ir con su código (08314) y entonces no hace falta la región.',
+      'Una fila por tienda del ST. Las agendas (recepción ST y transferencia), con su nombre como en Ripley; la transferencia es opcional. Origen: el código de la sucursal de la que sale la transferencia. Región, provincia y distrito: los del simulador; el distrito puede ir con su código (08314) y entonces no hace falta la región.',
+    ],
+    [
+      'Picking RT y DT',
+      'Van aparte de las tiendas del ST: cada hoja con sus tiendas (grupo, código, nombre y agenda de picking, como se llama en Ripley).',
     ],
     ['Ids (gris)', 'Los ids de Ripley guardados de cada tienda. Son informativos: al importar se ignoran.'],
     ['Inventarios', 'Tipo: inventario o feriado. Fechas como AAAA-MM-DD; las dos incluidas.'],
@@ -143,6 +147,32 @@ export async function configuracionStAXlsx(
       for (let i = COLUMNAS_TIENDAS.length + 1; i <= COLUMNAS_TIENDAS.length + COLUMNAS_IDS.length; i++)
         fila.getCell(i).font = { name: FUENTE, color: { argb: GRIS } };
     }
+
+  for (const tabla of ['pickingRt', 'pickingDt'] as TablaPickingSt[]) {
+    const servicio = tabla === 'pickingRt' ? 'RT' : 'DT';
+    const h = libro.addWorksheet(NOMBRE_PICKING[tabla]);
+    cabecera(
+      h,
+      [
+        ['Grupo', 26],
+        ['Código', 10],
+        ['Nombre', 28],
+        ['Agenda', 34],
+        ['Id agenda', 26],
+      ],
+      1,
+    );
+    for (const t of c[tabla] ?? []) {
+      const fila = h.addRow([
+        t.grupo,
+        t.codigo,
+        t.nombre,
+        t.agenda,
+        ids.get(firmaPicking(t.codigo, servicio, t.agenda))?.scheduleId ?? '',
+      ]);
+      fila.getCell(5).font = { name: FUENTE, color: { argb: GRIS } };
+    }
+  }
 
   const bloqueos = libro.addWorksheet('Inventarios y feriados');
   cabecera(bloqueos, [
@@ -210,6 +240,16 @@ export async function xlsxAConfiguracionSt(
       recepcionDesde: f['recepcion desde'],
     });
   }
+  // Los pickings, de sus hojas; sin ellas (un Excel de antes) salen de las columnas RT y DT de «Tiendas»
+  const picking = (tabla: TablaPickingSt) =>
+    hojaDe(NOMBRE_PICKING[tabla])
+      ? filas(NOMBRE_PICKING[tabla]).map((f) => ({
+          grupo: f.grupo,
+          codigo: f.codigo,
+          nombre: f.nombre,
+          agenda: f.agenda,
+        }))
+      : undefined;
   return {
     entrada: {
       semanas: general.get('semanas') || undefined,
@@ -221,6 +261,8 @@ export async function xlsxAConfiguracionSt(
         canal: general.get('canal'),
       },
       grupos: [...grupos.values()],
+      pickingRt: picking('pickingRt'),
+      pickingDt: picking('pickingDt'),
       bloqueos: filas('Inventarios y feriados').map((f) => ({
         codigo: f.tienda,
         tipo: f.tipo,

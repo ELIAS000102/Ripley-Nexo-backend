@@ -20,6 +20,7 @@ import {
   firmaRecepcion,
   firmaSimulacion,
   firmaTransferencia,
+  NOMBRE_PICKING,
 } from './configuracion-st.js';
 import { DatosStService, type FilaIdsSt } from './datos-st.service.js';
 import type {
@@ -35,8 +36,10 @@ import type {
   MallaDeTienda,
   ModoMalla,
   PeticionSt,
+  PickingReporteSt,
   ReporteSt,
   SimulacionCfgSt,
+  TablaPickingSt,
   TablaSt,
   TiendaCfgSt,
   TiendaReporte,
@@ -57,14 +60,10 @@ import {
 /** Tiendas que se consultan a la vez: cada una son dos lecturas y una simulación */
 export const TIENDAS_A_LA_VEZ = 3;
 
-/**
- * Cuánto antes de hoy se leen las transferencias: la recepción de los primeros
- * días la alimenta una transferencia anterior (hasta siete días, más un "+N").
- */
-const MARGEN_TRANSFERENCIAS = 40;
-
 /** El orden de las peticiones de cada tienda en el historial */
-const ORDEN_TIPOS: PeticionSt['tipo'][] = ['recepcion', 'transferencia', 'pickingRt', 'pickingDt', 'simulacion'];
+const ORDEN_TIPOS: PeticionSt['tipo'][] = ['recepcion', 'transferencia', 'simulacion'];
+const TABLAS_PICKING: TablaPickingSt[] = ['pickingRt', 'pickingDt'];
+const SERVICIO_PICKING: Record<TablaPickingSt, 'RT' | 'DT'> = { pickingRt: 'RT', pickingDt: 'DT' };
 
 /** La API corporativa no responde: insistir con el resto solo llena el log */
 const NO_RESPONDE = /no está respondiendo|No se pudo contactar/;
@@ -130,15 +129,20 @@ export class ReporteStService {
     const { pais, configuracion: c } = p;
     const hoy = p.hoy ?? hoyEnPais(pais);
     const fechas = ventanaFechas(hoy, c.semanas * 7);
+    // Todas las capacidades se piden de hoy en adelante
+    const desdeHoy = isoToRipleyDate(hoy);
     const todas = c.grupos.flatMap((g) =>
       g.tiendas.map((t) => ({ t, grupo: g.nombre, desde: t.recepcionDesde ?? g.recepcionDesde ?? 1 })),
     );
+    const pickings = TABLAS_PICKING.flatMap((tabla) => (c[tabla] ?? []).map((t) => ({ tabla, t })));
     const [mallas, guardados, teoricas] = await Promise.all([
       this.mallasDelPais(pais, c.grupoLeadtimeId),
       this.datos.cargarIds(pais),
       this.fechasDeLeadtime(pais, c.grupoLeadtimeId, hoy),
     ]);
-    this.logger.log(`Reporte ST de ${pais}: ${todas.length} tienda(s), ${fechas[0]} a ${fechas.at(-1)}`);
+    this.logger.log(
+      `Reporte ST de ${pais}: ${todas.length} tienda(s) y ${pickings.length} picking(s), ${fechas[0]} a ${fechas.at(-1)}`,
+    );
 
     const fallidas: ReporteSt['cobertura']['fallidas'] = [];
     if (teoricas.error) fallidas.push({ codigo: '—', agenda: 'leadtime', error: teoricas.error });
@@ -162,108 +166,125 @@ export class ReporteStService {
     };
     const real = this.simulador(pais, c.simulacion, idsDe);
 
+    /** Anota en `peticiones` lo que se le pidió a Ripley por una tienda */
+    const anotador =
+      (
+        peticiones: PeticionSt[],
+        orden: (tipo: PeticionSt['tipo']) => number,
+        grupo: string,
+        codigo: string,
+        tienda: string,
+      ) =>
+      (
+        tipo: PeticionSt['tipo'],
+        pedido: PeticionSt['pedido'],
+        inicio: number | null,
+        estado: PeticionSt['estado'],
+        mensaje: string | null,
+        ids: 'guardados' | 'consultados' | null = null,
+      ) =>
+        peticiones.push({
+          orden: orden(tipo),
+          grupo,
+          codigo,
+          tienda,
+          tipo,
+          pedido,
+          estado,
+          mensaje,
+          meta: inicio === null ? null : { inicio: new Date(inicio).toISOString(), ms: Date.now() - inicio, ids },
+        });
+    type Anotar = ReturnType<typeof anotador>;
+
     /** Lo que salió de leer una agenda: sus ids y sus días, o por qué no */
     type Leida = { ids: IdsAgendaSt | null; dias: CapacityByDay[] | string };
+
+    /**
+     * Una agenda: sus ids (guardados o, la primera vez, buscados por su nombre)
+     * y sus capacidades desde hoy. Queda anotada como petición.
+     */
+    const leer = async (
+      anotar: Anotar,
+      codigo: string,
+      tabla: TablaSt,
+      pedido: PeticionSt['pedido'],
+      firma: string,
+      tipoIds: 'recepcion' | 'transferencia' | 'picking',
+      buscar: () => Promise<IdsAgendaSt>,
+      capacidades: (ids: IdsAgendaSt) => Promise<{ capacityByDayArray?: CapacityByDay[] } | null>,
+    ): Promise<Leida> => {
+      if (caida) {
+        anotar(tabla, pedido, null, 'omitida', NO_CONSULTADA);
+        return { ids: null, dias: NO_CONSULTADA };
+      }
+      const inicio = Date.now();
+      let ids: IdsAgendaSt;
+      let deDonde: 'guardados' | 'consultados';
+      try {
+        const r = await idsDe(firma, tipoIds, buscar);
+        ids = r.ids;
+        deDonde = r.consultado ? 'consultados' : 'guardados';
+        if (r.consultado) idsConsultados++;
+        else idsGuardados++;
+      } catch (e) {
+        const mensaje = (e as Error).message;
+        if (NO_RESPONDE.test(mensaje)) caida = true;
+        anotar(tabla, pedido, inicio, 'error', mensaje, 'consultados');
+        return { ids: null, dias: mensaje };
+      }
+      try {
+        const dias = (await capacidades(ids))?.capacityByDayArray ?? [];
+        const porDia = porFecha(dias);
+        const enRango = fechas.filter((f) => porDia.has(f)).length;
+        anotar(
+          tabla,
+          { ...pedido, agenda: ids.nombre, servicio: ids.servicio ?? pedido.servicio ?? null },
+          inicio,
+          enRango ? 'ok' : 'sin_datos',
+          enRango
+            ? `${enRango} ${enRango === 1 ? 'día' : 'días'} con capacidad`
+            : 'Ripley no tiene días de esta agenda en el rango del reporte.',
+          deDonde,
+        );
+        return { ids, dias };
+      } catch (e) {
+        if (e instanceof RipleyApiError && e.esNoEncontrado) {
+          anotar(tabla, pedido, inicio, 'sin_datos', 'La agenda no tiene capacidad creada en esas fechas.', deDonde);
+          return { ids, dias: [] };
+        }
+        const mensaje = (e as Error).message;
+        if (NO_RESPONDE.test(mensaje)) caida = true;
+        this.logger.warn(`Reporte ST — ${tabla} de ${codigo}: ${mensaje}`);
+        anotar(tabla, pedido, inicio, 'error', mensaje, deDonde);
+        return { ids, dias: mensaje };
+      }
+    };
+    const diasDe = (l: Leida | null) => (!l || typeof l.dias === 'string' ? [] : l.dias);
 
     const porTienda = new Map<string, TiendaReporte>();
     let hechas = 0;
     let parar = false;
+
+    // ───── Las tiendas del ST: recepción, transferencia y simulación ─────
     await enLotes(
       todas.map((x, indice) => ({ ...x, indice })),
       TIENDAS_A_LA_VEZ,
       async ({ t, grupo, desde, indice }) => {
         if (parar) return;
         const peticiones: PeticionSt[] = [];
-        const anotar = (
-          tipo: PeticionSt['tipo'],
-          pedido: PeticionSt['pedido'],
-          inicio: number | null,
-          estado: PeticionSt['estado'],
-          mensaje: string | null,
-          ids: 'guardados' | 'consultados' | null = null,
-        ) =>
-          peticiones.push({
-            orden: indice * ORDEN_TIPOS.length + ORDEN_TIPOS.indexOf(tipo) + 1,
-            grupo,
-            codigo: t.codigo,
-            tienda: t.nombre,
-            tipo,
-            pedido,
-            estado,
-            mensaje,
-            meta: inicio === null ? null : { inicio: new Date(inicio).toISOString(), ms: Date.now() - inicio, ids },
-          });
+        const anotar = anotador(
+          peticiones,
+          (tipo) => indice * ORDEN_TIPOS.length + ORDEN_TIPOS.indexOf(tipo) + 1,
+          grupo,
+          t.codigo,
+          t.nombre,
+        );
 
-        /**
-         * Una agenda de la tienda: sus ids (guardados o, la primera vez,
-         * buscados por su nombre) y sus capacidades. Queda anotada como petición.
-         */
-        const agenda = async (
-          tabla: TablaSt,
-          pedido: PeticionSt['pedido'],
-          firma: string,
-          tipoIds: 'recepcion' | 'transferencia' | 'picking',
-          buscar: () => Promise<IdsAgendaSt>,
-          capacidades: (ids: IdsAgendaSt) => Promise<{ capacityByDayArray?: CapacityByDay[] } | null>,
-        ): Promise<Leida> => {
-          if (caida) {
-            anotar(tabla, pedido, null, 'omitida', NO_CONSULTADA);
-            return { ids: null, dias: NO_CONSULTADA };
-          }
-          const inicio = Date.now();
-          let ids: IdsAgendaSt;
-          let deDonde: 'guardados' | 'consultados';
-          try {
-            const r = await idsDe(firma, tipoIds, buscar);
-            ids = r.ids;
-            deDonde = r.consultado ? 'consultados' : 'guardados';
-            if (r.consultado) idsConsultados++;
-            else idsGuardados++;
-          } catch (e) {
-            const mensaje = (e as Error).message;
-            if (NO_RESPONDE.test(mensaje)) caida = true;
-            anotar(tabla, pedido, inicio, 'error', mensaje, 'consultados');
-            return { ids: null, dias: mensaje };
-          }
-          try {
-            const dias = (await capacidades(ids))?.capacityByDayArray ?? [];
-            const porDia = porFecha(dias);
-            const enRango = fechas.filter((f) => porDia.has(f)).length;
-            anotar(
-              tabla,
-              { ...pedido, agenda: ids.nombre, servicio: ids.servicio ?? pedido.servicio ?? null },
-              inicio,
-              enRango ? 'ok' : 'sin_datos',
-              enRango
-                ? `${enRango} ${enRango === 1 ? 'día' : 'días'} con capacidad`
-                : 'Ripley no tiene días de esta agenda en el rango del reporte.',
-              deDonde,
-            );
-            return { ids, dias };
-          } catch (e) {
-            if (e instanceof RipleyApiError && e.esNoEncontrado) {
-              anotar(
-                tabla,
-                pedido,
-                inicio,
-                'sin_datos',
-                'La agenda no tiene capacidad creada en esas fechas.',
-                deDonde,
-              );
-              return { ids, dias: [] };
-            }
-            const mensaje = (e as Error).message;
-            if (NO_RESPONDE.test(mensaje)) caida = true;
-            this.logger.warn(`Reporte ST — ${tabla} de ${t.codigo}: ${mensaje}`);
-            anotar(tabla, pedido, inicio, 'error', mensaje, deDonde);
-            return { ids, dias: mensaje };
-          }
-        };
-        const desdeHoy = isoToRipleyDate(hoy);
-
-        // La transferencia y los pickings son opcionales: sin agenda no se leen (null)
-        const [rec, tra, rt, dt] = await Promise.all([
-          agenda(
+        // La transferencia es opcional: sin agenda no se lee (null)
+        const [rec, tra] = await Promise.all([
+          leer(
+            anotar,
+            t.codigo,
             'recepcion',
             { codigo: t.codigo, servicio: 'ST', agenda: t.agendaRecepcion },
             firmaRecepcion(t),
@@ -272,60 +293,21 @@ export class ReporteStService {
             (ids) => this.catalogos.capacidadesDeRecepcion(ids.capacityId, pais, desdeHoy),
           ),
           t.agendaTransferencia
-            ? agenda(
+            ? leer(
+                anotar,
+                t.codigo,
                 'transferencia',
                 { origen: t.origen, destino: t.codigo, agenda: t.agendaTransferencia },
                 firmaTransferencia(t),
                 'transferencia',
                 () => this.agendaDeTransferencia(pais, t),
-                (ids) =>
-                  this.catalogos.capacidadesDeTransferencia(
-                    ids.capacityId,
-                    pais,
-                    isoToRipleyDate(sumarDias(hoy, -MARGEN_TRANSFERENCIAS)),
-                  ),
-              )
-            : null,
-          t.agendaRt
-            ? agenda(
-                'pickingRt',
-                { codigo: t.codigo, servicio: 'RT', agenda: t.agendaRt },
-                firmaPicking(t.codigo, 'RT', t.agendaRt),
-                'picking',
-                () => this.agendaDePicking(pais, t.codigo, 'RT', t.agendaRt),
-                (ids) => this.catalogos.capacidadesDePicking(ids.scheduleId, pais, desdeHoy),
-              )
-            : null,
-          t.agendaDt
-            ? agenda(
-                'pickingDt',
-                { codigo: t.codigo, servicio: 'DT', agenda: t.agendaDt },
-                firmaPicking(t.codigo, 'DT', t.agendaDt),
-                'picking',
-                () => this.agendaDePicking(pais, t.codigo, 'DT', t.agendaDt),
-                (ids) => this.catalogos.capacidadesDePicking(ids.scheduleId, pais, desdeHoy),
+                (ids) => this.catalogos.capacidadesDeTransferencia(ids.capacityId, pais, desdeHoy),
               )
             : null,
         ]);
-        const fallo = (agendaTabla: TablaSt, l: Leida | null) => {
-          if (l && typeof l.dias === 'string') fallidas.push({ codigo: t.codigo, agenda: agendaTabla, error: l.dias });
-        };
-        fallo('recepcion', rec);
-        fallo('transferencia', tra);
-        fallo('pickingRt', rt);
-        fallo('pickingDt', dt);
-        const diasDe = (l: Leida | null) => (!l || typeof l.dias === 'string' ? [] : l.dias);
-        /** Un picking en las fechas del reporte; null si la tienda no lo tiene */
-        const picking = (l: Leida | null, nombre: string): AgendaReporte<DiaSt> | null => {
-          if (!l) return null;
-          const porDia = porFecha(diasDe(l));
-          return {
-            nombre: l.ids?.nombre ?? nombre,
-            servicio: l.ids?.servicio ?? null,
-            dias: fechas.map((f) => porDia.get(f) ?? null),
-            ...(typeof l.dias === 'string' ? { error: l.dias } : {}),
-          };
-        };
+        if (typeof rec.dias === 'string') fallidas.push({ codigo: t.codigo, agenda: 'recepcion', error: rec.dias });
+        if (tra && typeof tra.dias === 'string')
+          fallidas.push({ codigo: t.codigo, agenda: 'transferencia', error: tra.dias });
 
         const mallaTienda = mallas.valle.get(t.codigo) ?? null;
         const { mallaEn, mallaDeRecepcion, candidatas } = mallasDeTienda(
@@ -384,8 +366,6 @@ export class ReporteStService {
             dias: cruce.recepcion,
             ...(typeof rec.dias === 'string' ? { error: rec.dias } : {}),
           },
-          pickingRt: picking(rt, t.agendaRt),
-          pickingDt: picking(dt, t.agendaDt),
           transferencia: {
             nombre: agendaTra?.nombre ?? t.agendaTransferencia,
             servicio: agendaTra?.servicio ?? null,
@@ -407,6 +387,46 @@ export class ReporteStService {
       },
     );
 
+    // ───── Los pickings RT y DT: van aparte, con sus tiendas ─────
+    const porPicking = new Map<string, AgendaReporte<DiaSt>>();
+    await enLotes(
+      pickings.map((x, j) => ({ ...x, j })),
+      TIENDAS_A_LA_VEZ,
+      async ({ tabla, t, j }) => {
+        if (parar) return;
+        const peticiones: PeticionSt[] = [];
+        const servicio = SERVICIO_PICKING[tabla];
+        const anotar = anotador(
+          peticiones,
+          () => todas.length * ORDEN_TIPOS.length + j + 1,
+          t.grupo || NOMBRE_PICKING[tabla],
+          t.codigo,
+          t.nombre,
+        );
+        const l = await leer(
+          anotar,
+          t.codigo,
+          tabla,
+          { codigo: t.codigo, servicio, agenda: t.agenda },
+          firmaPicking(t.codigo, servicio, t.agenda),
+          'picking',
+          () => this.agendaDePicking(pais, t.codigo, servicio, t.agenda),
+          (ids) => this.catalogos.capacidadesDePicking(ids.scheduleId, pais, desdeHoy),
+        );
+        if (typeof l.dias === 'string') fallidas.push({ codigo: t.codigo, agenda: tabla, error: l.dias });
+        const porDia = porFecha(diasDe(l));
+        porPicking.set(`${tabla}|${t.codigo}`, {
+          nombre: l.ids?.nombre ?? t.agenda,
+          servicio: l.ids?.servicio ?? servicio,
+          dias: fechas.map((f) => porDia.get(f) ?? null),
+          ...(typeof l.dias === 'string' ? { error: l.dias } : {}),
+        });
+        hechas++;
+        if (p.avance && !(await p.avance({ hechas, codigo: t.codigo, grupo: NOMBRE_PICKING[tabla], peticiones })))
+          parar = true;
+      },
+    );
+
     await this.datos.guardarIds(pais, nuevos);
 
     const totales = (tiendas: TiendaReporte[]) => ({
@@ -418,19 +438,37 @@ export class ReporteStService {
         fechas,
         tiendas.map((t) => t.transferencia.dias),
       ),
-      pickingRt: totalizar(
-        fechas,
-        tiendas.map((t) => t.pickingRt?.dias ?? []),
-      ),
-      pickingDt: totalizar(
-        fechas,
-        tiendas.map((t) => t.pickingDt?.dias ?? []),
-      ),
     });
     const grupos = c.grupos.map((g) => {
       const tiendas = g.tiendas.map((t) => porTienda.get(t.codigo)).filter((t): t is TiendaReporte => !!t);
       return { nombre: g.nombre, tiendas, totales: totales(tiendas) };
     });
+    /** Un picking por grupos, en el orden en que aparecen en su lista */
+    const seccion = (tabla: TablaPickingSt): PickingReporteSt => {
+      const porGrupo = new Map<string, PickingReporteSt['grupos'][number]['tiendas']>();
+      for (const t of c[tabla] ?? []) {
+        const agenda = porPicking.get(`${tabla}|${t.codigo}`);
+        if (!agenda) continue;
+        const g = t.grupo || 'Sin grupo';
+        if (!porGrupo.has(g)) porGrupo.set(g, []);
+        porGrupo.get(g)!.push({ codigo: t.codigo, nombre: t.nombre, agenda });
+      }
+      const gs = [...porGrupo].map(([nombre, tiendas]) => ({
+        nombre,
+        tiendas,
+        totales: totalizar(
+          fechas,
+          tiendas.map((t) => t.agenda.dias),
+        ),
+      }));
+      return {
+        grupos: gs,
+        totales: totalizar(
+          fechas,
+          gs.flatMap((g) => g.tiendas.map((t) => t.agenda.dias)),
+        ),
+      };
+    };
     return {
       parametros: { pais, hoy, semanas: c.semanas, fechas },
       generado: new Date().toISOString(),
@@ -439,6 +477,7 @@ export class ReporteStService {
       malla: mallas.info,
       grupos,
       totales: totales(grupos.flatMap((g) => g.tiendas)),
+      picking: { pickingRt: seccion('pickingRt'), pickingDt: seccion('pickingDt') },
       cobertura: { tiendas: todas.length, fallidas, caida, idsGuardados, idsConsultados },
     };
   }
