@@ -34,6 +34,7 @@ import {
   ProbarG12Dto,
 } from './dto/g12.dto.js';
 import { HistorialG12Service } from './historial-g12.service.js';
+import { LeadTimeG12Service } from './leadtime-g12.service.js';
 import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { OracleG12Service } from './oracle-g12.service.js';
 import { ReporteG12Service } from './reporte-g12.service.js';
@@ -67,6 +68,7 @@ export class G12Controller {
     private readonly solicitudes: SolicitudesG12Service,
     private readonly cuadros: CuadrosG12Service,
     @Optional() private readonly monitoreo?: MonitoreoG12Service,
+    @Optional() private readonly leadTime?: LeadTimeG12Service,
   ) {}
 
   /**
@@ -87,6 +89,17 @@ export class G12Controller {
     const c = await this.cuadros.uno(query.pais ?? 'PE', clave as ClaveComponente);
     if (!c) throw new NotFoundException('Ese cuadro todavía no se ha generado.');
     return { clave: c.clave, hoy: c.hoy, generado: c.generado, peticiones: c.peticiones };
+  }
+
+  /**
+   * GET /reportes/g12/lead-time?pais=PE — el apartado "Lead Time": la fecha del
+   * simulador de cada fila contra la teórica de la matriz o malla del grupo
+   * vinculado a su cuadro. Con lo guardado; no va a Ripley.
+   */
+  @Get('lead-time')
+  async verLeadTime(@Query() query: PaisDto) {
+    if (!this.leadTime) throw new NotFoundException('El apartado Lead Time no está disponible.');
+    return this.leadTime.comparar(query.pais ?? 'PE');
   }
 
   /**
@@ -272,13 +285,13 @@ export class G12Controller {
   @Post('configuracion/importar')
   @HttpCode(200)
   @UseInterceptors(FileInterceptor('archivo', { limits: { fileSize: TAMANO_MAXIMO } }))
-  async importarConfiguracion(@UploadedFile() archivo: ArchivoSubido | undefined) {
+  async importarConfiguracion(@Query() query: PaisDto, @UploadedFile() archivo: ArchivoSubido | undefined) {
     if (!archivo?.buffer?.length) throw new BadRequestException('Falta el archivo: súbelo en el campo "archivo".');
     if (!/\.xlsx$/i.test(archivo.originalname))
       throw new BadRequestException(
         'El archivo tiene que ser un Excel .xlsx exportado desde la configuración del G12.',
       );
-    return this.configuracion.importar(archivo.buffer);
+    return this.configuracion.importar(archivo.buffer, query.pais ?? 'PE');
   }
 
   // ───────── Ids de Ripley guardados ─────────

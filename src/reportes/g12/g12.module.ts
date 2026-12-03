@@ -7,6 +7,8 @@ import { RecepcionModule } from '../../agendas/recepcion/recepcion.module.js';
 import { RipleyModule } from '../../ripley/ripley.module.js';
 import { SimulacionModule } from '../../simulacion/simulacion.module.js';
 import { ReportesComunModule } from '../comun/reportes-comun.module.js';
+import { LeadTimeModule } from '../../lead_time/lead-time.module.js';
+import { LeadTimeG12Service } from './leadtime-g12.service.js';
 import { ActualizadorG12Service } from './actualizador-g12.service.js';
 import { CuadrosG12Service } from './cuadros-g12.service.js';
 import { ConfiguracionG12Service } from './configuracion-g12.service.js';
@@ -35,6 +37,8 @@ import { ReporteG12Service } from './reporte-g12.service.js';
     PickingModule,
     RecepcionModule,
     DespachoModule,
+    // El apartado Lead Time compara las simulaciones con las matrices y mallas de un grupo
+    LeadTimeModule,
   ],
   controllers: [G12Controller],
   providers: [
@@ -48,6 +52,7 @@ import { ReporteG12Service } from './reporte-g12.service.js';
     MonitoreoG12Service,
     IdsG12Service,
     SolicitudesG12Service,
+    LeadTimeG12Service,
   ],
 })
 export class G12Module {}

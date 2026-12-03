@@ -84,6 +84,13 @@ export interface ComponenteG12 {
   clave: ClaveComponente;
   filas: FilaG12[];
   bloques: BloqueG12[];
+  /**
+   * Solo los cuadros con simulación: el grupo de Lead time (matrices o mallas)
+   * con el que el apartado "Lead Time" compara sus fechas (2026-12-03). Se cruza
+   * por el código del operador de cada fila. Sin él, el cuadro no se compara.
+   * `null` al guardar = quitarlo; sin la clave = se queda el guardado.
+   */
+  grupoLeadtimeId?: string | null;
 }
 
 export interface ParteResumenG12 {
@@ -543,4 +550,73 @@ export interface MonitoreoG12 {
   filas: FilaMonitorG12[];
   /** Las de hoy: abiertas, o cerradas hoy */
   alertas: AlertaG12[];
+}
+
+// ───────────────────────── Lead Time: simulación contra la teoría ─────────────────────────
+
+/**
+ * Cómo sale la fecha del simulador frente a la teórica de la matriz o malla
+ * vinculada (la hoja COMPARACION_TEORICA del Excel):
+ * ok, la misma · atraso, después · adelanto, antes · sin_fecha, el simulador no
+ * dio fecha · sin_teorica, el código no está en el grupo o no da fechas.
+ */
+export type EstadoLeadTimeG12 = 'ok' | 'atraso' | 'adelanto' | 'sin_fecha' | 'sin_teorica';
+
+/** Una etapa de la fila: la fecha teórica y la del recorrido del simulador */
+export interface EtapaLeadTimeG12 {
+  /** venta, picking, transferencia, recepcion, despacho (matrices); transito, recojo (mallas) */
+  etapa: string;
+  teorica: string | null;
+  simulada: string | null;
+}
+
+/** Una fila de un cuadro, comparada */
+export interface FilaLeadTimeG12 {
+  fila: string;
+  /** El servicio con el que salió la fecha de la fila (RT, RE, ST, SE, S…) */
+  flujo: string | null;
+  /** El código con el que se buscó en el grupo: el operador de la simulación */
+  codigo: string | null;
+  /** Cómo se llama en la matriz o malla, y el código que encajó ("4014/S" en una malla) */
+  nombre: string | null;
+  codigoLeadtime: string | null;
+  /** La hora de corte de la opción del simulador (HH:MM) */
+  corte: string | null;
+  /** El instante de la venta que simuló Ripley */
+  ventaEn: string | null;
+  /** El día de venta con el que se calcula la teórica: el de la venta o, pasado el corte, el siguiente */
+  venta: string;
+  teorica: string | null;
+  simulada: string | null;
+  /** Días de la teórica a la del simulador: positivo, atraso; negativo, adelanto */
+  desfase: number | null;
+  estado: EstadoLeadTimeG12;
+  /** Con qué se calculó la teórica: la base o el evento */
+  usada: string | null;
+  /** Por qué no hay teórica */
+  motivo: string | null;
+  etapas: EtapaLeadTimeG12[];
+}
+
+export interface CuadroLeadTimeG12 {
+  clave: ClaveComponente;
+  titulo: string;
+  /** El grupo vinculado; null si el cuadro no tiene ninguno */
+  grupo: { id: string; nombre: string; tipo: 'matriz' | 'malla' } | null;
+  /** Cuándo se generó el cuadro (sus simulaciones); null si todavía no */
+  hoy: string | null;
+  generado: string | null;
+  conteo: Record<EstadoLeadTimeG12, number>;
+  filas: FilaLeadTimeG12[];
+  /** Algo que impide comparar: el grupo ya no existe, el cuadro no se ha generado… */
+  aviso: string | null;
+}
+
+/** El apartado Lead Time del G12: se calcula al pedirlo, con lo guardado, sin ir a Ripley */
+export interface LeadTimeG12 {
+  pais: string;
+  hoy: string;
+  calculado: string;
+  /** Solo los cuadros con simulación, en el orden de la plantilla */
+  cuadros: CuadroLeadTimeG12[];
 }

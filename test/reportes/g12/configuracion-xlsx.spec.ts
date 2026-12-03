@@ -93,6 +93,7 @@ describe('La configuración del G12 en Excel', () => {
       'Despacho',
       'Cupos a mano',
       'Resumen',
+      'Lead time',
     ]);
     const sim = libro.getWorksheet('Simulación')!;
     expect((sim.getRow(1).values as unknown[]).slice(1, 6)).toEqual([

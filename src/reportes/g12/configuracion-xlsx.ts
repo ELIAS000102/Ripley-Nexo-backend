@@ -34,6 +34,9 @@ const HOJA_DE: Record<TipoBloqueG12, string> = {
   capacidad: 'Cupos a mano',
 };
 
+/** La hoja con el grupo de Lead time de cada cuadro (2026-12-03) */
+const HOJA_LEAD_TIME = 'Lead time';
+
 /** Cómo se titula cada campo en las columnas */
 const ETIQUETA: Record<string, string> = {
   servicio: 'Servicio',
@@ -222,6 +225,8 @@ export async function configuracionAXlsx(
   pais: string,
   exportado = new Date(),
   ids?: Map<string, FilaIdsG12>,
+  /** El nombre de cada grupo de Lead time del país, por id: el Excel los lleva por nombre */
+  gruposLeadtime?: Map<string, string>,
 ): Promise<Buffer> {
   const libro = new ExcelJS.Workbook();
   libro.creator = 'Ripley Track';
@@ -300,6 +305,10 @@ export async function configuracionAXlsx(
       'Las columnas grises de la derecha ("Id región", "Id distrito", "Id operador", "Id agenda", "Id zona", "Id capacidad"…): cada una, un id con el que se pide el ítem. Se consultaron una vez y están guardados. Si un ítem encaja con varias agendas, va un id por línea. "Sin consultar": se consulta en la próxima actualización. Solo para verlos: al importar se ignoran.',
     ],
     ['Resumen', 'Cada línea del resumen de consumo y lo que suma: un cuadro entero (Fila vacía) o una fila suya.'],
+    [
+      'Lead time',
+      'Los cuadros con simulación y el grupo de Lead time (matrices o mallas) con el que el apartado "Lead Time" compara sus fechas, por su nombre. Vacío: sin comparar. Un Excel sin esta hoja no cambia los grupos guardados.',
+    ],
   ];
   for (const l of lineas) {
     const fila = leeme.addRow(l.length === 1 ? [] : l);
@@ -429,6 +438,22 @@ export async function configuracionAXlsx(
     { fijas: 1, cuadroEn: 2, claves: clavesResumen, color: 'FFD99A00' },
   );
 
+  // ── Lead time: el grupo de cada cuadro con simulación, por nombre ──
+  const conSimulacion = config.componentes.filter((c) => definicionDe(c.clave).tipos.includes('simulacion'));
+  hojaConEstilo(
+    libro,
+    HOJA_LEAD_TIME,
+    [
+      { titulo: 'Cuadro', ancho: 30 },
+      { titulo: 'Grupo de Lead time', ancho: 40 },
+    ],
+    conSimulacion.map((c) => [
+      definicionDe(c.clave).titulo,
+      c.grupoLeadtimeId ? (gruposLeadtime?.get(c.grupoLeadtimeId) ?? '') : '',
+    ]),
+    { fijas: 1, cuadroEn: 1, claves: conSimulacion.map((c) => c.clave), color: 'FF2F7FD0' },
+  );
+
   // ── Solicitudes: sus agendas, y sus umbrales y ventanas ──
   if (config.solicitudes) {
     const s = config.solicitudes;
@@ -529,9 +554,16 @@ export function nombreXlsxConfiguracion(pais: string, cuando = new Date()): stri
  * fila; el resto —que la fila exista, que el tipo valga en el cuadro, que no
  * falten campos— lo comprueba después `normalizarConfiguracion`, como al guardar.
  */
-export async function xlsxAConfiguracion(
-  contenido: Buffer,
-): Promise<{ configuracion: ConfiguracionG12; errores: string[] }> {
+export async function xlsxAConfiguracion(contenido: Buffer): Promise<{
+  configuracion: ConfiguracionG12;
+  errores: string[];
+  /**
+   * El grupo de Lead time de cada cuadro, por su nombre ('' = ninguno). Lo
+   * traduce a id quien importa, que conoce los grupos del país. Sin la hoja (un
+   * Excel de antes), undefined: los guardados no cambian.
+   */
+  gruposLeadtime?: Map<ClaveComponente, string>;
+}> {
   const libro = new ExcelJS.Workbook();
   try {
     await libro.xlsx.load(contenido as unknown as ArrayBuffer);
@@ -730,7 +762,24 @@ export async function xlsxAConfiguracion(
     solicitudes = { umbrales, ventanas, agendas } as unknown as ConfiguracionG12['solicitudes'];
   }
 
+  // ── Lead time: solo si el Excel la trae ──
+  const hojaLt = filasDe(HOJA_LEAD_TIME);
+  let gruposLeadtime: Map<ClaveComponente, string> | undefined;
+  if (hojaLt) {
+    gruposLeadtime = new Map();
+    for (const f of hojaLt) {
+      const buscado = soloPalabras(f.valor('Cuadro'));
+      const def = COMPONENTES_G12.find((c) => soloPalabras(c.titulo) === buscado || soloPalabras(c.clave) === buscado);
+      if (!def) {
+        errores.push(`Lead time, fila ${f.n}: "${f.valor('Cuadro')}" no es un cuadro del G12.`);
+        continue;
+      }
+      gruposLeadtime.set(def.clave, f.valor('Grupo de Lead time'));
+    }
+  }
+
   return {
+    ...(gruposLeadtime ? { gruposLeadtime } : {}),
     configuracion: {
       componentes: COMPONENTES_G12.map((d) => porCuadro.get(d.clave)).filter((c): c is ComponenteG12 => !!c),
       resumen: [...lineas.values()],

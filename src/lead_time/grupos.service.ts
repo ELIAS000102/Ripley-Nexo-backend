@@ -197,6 +197,11 @@ export class GruposLeadtimeService {
     return (await this.gruposDeMatrices(pais))[0] ?? null;
   }
 
+  /** Todos los grupos del país, sin lo que tienen cargado: para vincularlos (G12) */
+  async delPais(pais: string): Promise<GrupoLeadtime[]> {
+    return (await this.leer(pais)).map((f) => this.aGrupo(f));
+  }
+
   /** Los grupos de matrices del país con transferencia y recepción, para elegir con cuál sale el reporte ST */
   async gruposDeMatrices(pais: string) {
     return (await this.leer(pais))

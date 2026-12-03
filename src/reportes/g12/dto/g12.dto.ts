@@ -136,6 +136,12 @@ export class ComponenteG12Dto {
   @ValidateNested({ each: true })
   @Type(() => BloqueG12Dto)
   bloques: BloqueG12Dto[];
+
+  /** Solo los cuadros con simulación: el grupo de Lead time con el que se comparan. null = quitarlo */
+  @IsOptional()
+  @IsString({ message: 'grupoLeadtimeId debe ser el id de un grupo de Lead time' })
+  @MaxLength(60)
+  grupoLeadtimeId?: string | null;
 }
 
 export class ParteResumenG12Dto {

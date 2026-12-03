@@ -1,4 +1,6 @@
-import { BadRequestException, ConflictException, Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, Optional } from '@nestjs/common';
+import { GruposLeadtimeService } from '../../lead_time/grupos.service.js';
+import { soloPalabras } from '../../nucleo/texto.js';
 import { firmasDeConfiguracion, IdsG12Service } from './ids-g12.service.js';
 import { solicitudesVacias } from './solicitudes-g12.js';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
@@ -24,6 +26,8 @@ import type { ClaveComponente, ConfiguracionG12 } from './interfaces/g12.interfa
  */
 @Injectable()
 export class ConfiguracionG12Service {
+  private readonly logger = new Logger(ConfiguracionG12Service.name);
+
   constructor(
     private readonly configuraciones: ConfiguracionReportesService,
     private readonly auditoria: ContextoPeticion,
@@ -31,7 +35,19 @@ export class ConfiguracionG12Service {
     private readonly historial: HistorialG12Service,
     @Optional() private readonly ids?: IdsG12Service,
     @Optional() private readonly monitoreo?: MonitoreoG12Service,
+    @Optional() private readonly gruposLeadtime?: GruposLeadtimeService,
   ) {}
+
+  /** Los grupos de Lead time del país, para elegir con cuál se compara cada cuadro. [] si no se pueden leer */
+  async gruposDeLeadtime(pais: string): Promise<Array<{ id: string; nombre: string; tipo: 'matriz' | 'malla' }>> {
+    if (!this.gruposLeadtime) return [];
+    try {
+      return (await this.gruposLeadtime.delPais(pais)).map((g) => ({ id: g.id, nombre: g.nombre, tipo: g.tipo }));
+    } catch (e) {
+      this.logger.warn(`G12 de ${pais} sin los grupos de Lead time: ${(e as Error).message}`);
+      return [];
+    }
+  }
 
   /**
    * Cuántos ítems de la configuración guardada tienen sus ids de Ripley
@@ -72,7 +88,10 @@ export class ConfiguracionG12Service {
 
   /** La del país; sin guardar nunca, los cuadros vacíos y el resumen de siempre */
   async leer(pais: string) {
-    const fila = await this.configuraciones.leer<ConfiguracionG12>('g12', pais);
+    const [fila, gruposLeadtime] = await Promise.all([
+      this.configuraciones.leer<ConfiguracionG12>('g12', pais),
+      this.gruposDeLeadtime(pais),
+    ]);
     const { umbrales, ventanas } = solicitudesVacias();
     return {
       pais,
@@ -81,6 +100,8 @@ export class ConfiguracionG12Service {
       configuracion: completar(fila.configuracion),
       // Los valores por defecto, para que el editor los enseñe sin tener su propia copia (2026-11-16)
       porDefecto: { solicitudes: { umbrales, ventanas }, subFlujosOracle: SUBFLUJOS_ORACLE_POR_DEFECTO },
+      // Para el selector de cada cuadro con simulación (2026-12-03)
+      gruposLeadtime,
     };
   }
 
@@ -93,11 +114,27 @@ export class ConfiguracionG12Service {
    * reglas que al guardar. No guarda nada: entra en el editor y se guarda con
    * "Guardar", después de revisarlo.
    */
-  async importar(contenido: Buffer): Promise<{ configuracion: ConfiguracionG12; errores: string[] }> {
+  async importar(contenido: Buffer, pais = 'PE'): Promise<{ configuracion: ConfiguracionG12; errores: string[] }> {
     const leida = await xlsxAConfiguracion(contenido);
     const { configuracion, errores } = normalizarConfiguracion(leida.configuracion);
+    const completa = completar(configuracion, false);
+    // Los grupos de Lead time van por nombre: aquí, a su id. Sin la hoja, el panel conserva los del editor
+    if (leida.gruposLeadtime) {
+      const grupos = await this.gruposDeLeadtime(pais);
+      for (const [clave, nombre] of leida.gruposLeadtime) {
+        const c = completa.componentes.find((x) => x.clave === clave)!;
+        if (!definicionDe(clave).tipos.includes('simulacion')) continue;
+        if (!nombre.trim()) {
+          c.grupoLeadtimeId = null;
+          continue;
+        }
+        const g = grupos.find((x) => soloPalabras(x.nombre) === soloPalabras(nombre));
+        if (g) c.grupoLeadtimeId = g.id;
+        else errores.push(`Lead time: no hay ningún grupo de Lead time llamado "${nombre}" en ${pais}.`);
+      }
+    }
     // Sin hoja de Solicitudes (un Excel de antes) no trae las suyas: el panel conserva las del editor
-    return { configuracion: completar(configuracion, false), errores: [...leida.errores, ...errores].slice(0, 50) };
+    return { configuracion: completa, errores: [...leida.errores, ...errores].slice(0, 50) };
   }
 
   /** La configuración que llega (la del editor, guardada o no) en un Excel */
@@ -105,7 +142,8 @@ export class ConfiguracionG12Service {
     const { configuracion } = normalizarConfiguracion(dto);
     // Con los ids de Ripley guardados de cada ítem, en sus columnas grises
     const ids = this.ids ? await this.ids.cargar(pais) : undefined;
-    return configuracionAXlsx(completar(configuracion), pais, new Date(), ids);
+    const grupos = new Map((await this.gruposDeLeadtime(pais)).map((g) => [g.id, g.nombre]));
+    return configuracionAXlsx(completar(configuracion), pais, new Date(), ids, grupos);
   }
 
   /** `version`: cuándo se guardó la que se abrió; si alguien guardó después, 409 (salvo sin ella) */
@@ -125,6 +163,7 @@ export class ConfiguracionG12Service {
     // Sin Solicitudes en lo que llega, se conservan las guardadas: no se borran por omisión
     if (!configuracion.solicitudes && anterior.configuracion?.solicitudes)
       configuracion.solicitudes = anterior.configuracion.solicitudes;
+    await this.vincularLeadtime(pais, configuracion, anterior.configuracion);
     const actualizadoEn = await this.configuraciones.guardar<ConfiguracionG12>('g12', pais, configuracion, usuario, {
       esperado: version,
     });
@@ -148,6 +187,30 @@ export class ConfiguracionG12Service {
     );
 
     return { pais, actualizadoEn, cuadros: resumir(configuracion), cuadrosCambiados: cambiados };
+  }
+
+  /**
+   * El grupo de Lead time de cada cuadro: sin la clave, el guardado (un Excel o
+   * un panel de antes no lo borran); `null`, ninguno. Uno nuevo tiene que ser
+   * de un grupo del país. Cambiarlo no olvida el cuadro: no hace falta volver a
+   * Ripley, la comparación se calcula al pedirla.
+   */
+  private async vincularLeadtime(pais: string, nueva: ConfiguracionG12, anterior: ConfiguracionG12 | null) {
+    const antes = (clave: ClaveComponente) =>
+      anterior?.componentes?.find((a) => a.clave === clave)?.grupoLeadtimeId ?? null;
+    for (const c of nueva.componentes) {
+      if (c.grupoLeadtimeId === undefined) {
+        const guardado = antes(c.clave);
+        if (guardado) c.grupoLeadtimeId = guardado;
+      } else if (c.grupoLeadtimeId === null) delete c.grupoLeadtimeId;
+    }
+    const nuevos = nueva.componentes.filter((c) => c.grupoLeadtimeId && c.grupoLeadtimeId !== antes(c.clave));
+    if (!nuevos.length || !this.gruposLeadtime) return;
+    const grupos = await this.gruposLeadtime.delPais(pais);
+    const errores = nuevos
+      .filter((c) => !grupos.some((g) => g.id === c.grupoLeadtimeId))
+      .map((c) => `${definicionDe(c.clave).titulo}: el grupo de Lead time vinculado no existe en ${pais}.`);
+    if (errores.length) throw new BadRequestException(errores.join(' '));
   }
 }
 

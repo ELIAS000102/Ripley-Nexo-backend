@@ -21,9 +21,12 @@ import { normalizarSolicitudes } from './solicitudes-g12.js';
 
 const clave = (s: string) => s.trim().toLowerCase();
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 type Entrada = {
   componentes?: Array<{
     clave: string;
+    grupoLeadtimeId?: string | null;
     filas?: Array<{ nombre: string; suma?: string[]; oracle?: string[]; resaltada?: boolean }>;
     bloques?: Array<{
       tipo: string;
@@ -105,6 +108,16 @@ export function normalizarConfiguracion(entrada: Entrada): { configuracion: Conf
     vistos.add(def.clave);
 
     const componente: ComponenteG12 = { clave: def.clave, filas: [], bloques: [] };
+
+    // El grupo de Lead time: solo donde hay simulación. Que exista en el país lo mira quien guarda
+    if (c.grupoLeadtimeId !== undefined) {
+      const id = typeof c.grupoLeadtimeId === 'string' ? c.grupoLeadtimeId.trim() : '';
+      if (!id) componente.grupoLeadtimeId = null;
+      else if (!UUID.test(id)) errores.push(`${def.titulo}: "${id}" no es el id de un grupo de Lead time.`);
+      else if (!def.tipos.includes('simulacion'))
+        errores.push(`${def.titulo}: no tiene simulación, así que no se compara con un grupo de Lead time.`);
+      else componente.grupoLeadtimeId = id.toLowerCase();
+    }
 
     // Las filas: nombres únicos; las de total suman filas que existan y no sean totales
     const nombres = new Map<string, string>();
