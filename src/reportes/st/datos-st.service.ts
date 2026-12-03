@@ -253,8 +253,8 @@ export class DatosStService {
   ): Promise<ActualizacionSt> {
     const otra = await this.enCurso(pais);
     if (otra) throw this.ocupado(otra);
-    // Ni mientras otro reporte del país (el G12, el de CDs) se actualiza
-    await asegurarTurnoDelPais(this.supabase.admin, pais, 'st');
+    // Ni mientras la misma persona actualiza otro reporte del país (el G12, el de CDs)
+    await asegurarTurnoDelPais(this.supabase.admin, pais, 'st', usuario.id);
     const ahora = new Date().toISOString();
     const { data, error } = await this.supabase.admin
       .from('st_actualizaciones')

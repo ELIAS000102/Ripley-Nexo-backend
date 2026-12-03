@@ -161,7 +161,7 @@ export class DatosCdsService {
     return data ? aActualizacion(data as FilaActualizacion) : null;
   }
 
-  /** Toma el turno del país. 409 si alguien actualiza este reporte u otro del mismo país */
+  /** Toma el turno del país. 409 si alguien actualiza este reporte, o si esta persona ya actualiza otro del mismo país */
   async crear(
     pais: string,
     usuario: UsuarioAutenticado,
@@ -169,7 +169,7 @@ export class DatosCdsService {
   ): Promise<ActualizacionCds> {
     const otra = await this.enCurso(pais);
     if (otra) throw this.ocupado(otra);
-    await asegurarTurnoDelPais(this.supabase.admin, pais, 'cds');
+    await asegurarTurnoDelPais(this.supabase.admin, pais, 'cds', usuario.id);
     const ahora = new Date().toISOString();
     const { data, error } = await this.supabase.admin
       .from('cds_actualizaciones')

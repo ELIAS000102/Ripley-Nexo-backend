@@ -138,7 +138,7 @@ function montar(o: { falla?: string; cdsConfigurados?: Cd[]; tras?: (hechas: num
     identificarUsuario: vi.fn(),
     ejecutar: (fn: () => unknown) => fn(),
   } as unknown as ContextoPeticion;
-  const supabase = { admin: supabaseFalso(o.otro ? { st_actualizaciones: [filaViva('beto@ripley.pe')] } : {}) };
+  const supabase = { admin: supabaseFalso(o.otro ? { st_actualizaciones: [filaViva('ana@ripley.pe')] } : {}) };
   const s = new ActualizadorCdsService(c.cds, configuracion, d.datos, contexto, supabase as unknown as SupabaseService);
   const lanzar = async (pais = 'PE', p: { dias?: number; desde?: string } = {}) => {
     const fila = await s.lanzar(ANA, pais, p);
@@ -171,7 +171,9 @@ function supabaseFalso(tablas: Record<string, unknown[] | { error: unknown }>) {
     },
   } as never;
 }
+/** Una fila en curso; la de Ana (u1) si no se dice otra cosa */
 const filaViva = (email: string, extra: Record<string, unknown> = {}) => ({
+  usuario_id: email.startsWith('ana@') ? 'u1' : 'u2',
   usuario_email: email,
   inicio: new Date().toISOString(),
   latido: new Date().toISOString(),
@@ -269,40 +271,55 @@ describe('Actualizar el Reporte de CDs en segundo plano', () => {
     await expect(m.s.lanzar(ANA, 'PE')).rejects.toThrow(ConflictException);
   });
 
-  it('el estado dice qué otro reporte del país se está actualizando', async () => {
+  it('el estado le dice a cada uno qué otro reporte del país está actualizando él mismo', async () => {
     const m = montar({ otro: true });
-    const e = await m.s.estado('PE');
-    expect(e.otroReporte).toMatchObject({ reporte: 'st', usuarioEmail: 'beto@ripley.pe', que: 'actualizando el Reporte ST' });
+    const e = await m.s.estado('PE', 'u1');
+    expect(e.otroReporte).toMatchObject({ reporte: 'st', usuarioEmail: 'ana@ripley.pe', que: 'actualizando el Reporte ST' });
     expect(e.enCurso).toBeNull();
+    // A otra persona no le frena: puede actualizar los CDs mientras Ana actualiza el ST
+    expect((await m.s.estado('PE', 'u2')).otroReporte).toBeNull();
   });
 });
 
 describe('El turno del país entre reportes', () => {
-  it('ve la actualización en curso de otro reporte del mismo país, no la del propio', async () => {
-    const sb = supabaseFalso({ g12_actualizaciones: [filaViva('ana@ripley.pe')], cds_actualizaciones: [filaViva('beto@ripley.pe')] });
-    expect(await otroReporteEnCurso(sb, 'PE', 'cds')).toMatchObject({ reporte: 'g12', nombre: 'el G12' });
-    expect(await otroReporteEnCurso(sb, 'PE', 'g12')).toMatchObject({ reporte: 'cds' });
+  it('ve lo que la misma persona tiene en curso en otro reporte del país, no en el propio', async () => {
+    const sb = supabaseFalso({ g12_actualizaciones: [filaViva('ana@ripley.pe')], cds_actualizaciones: [filaViva('ana@ripley.pe')] });
+    expect(await otroReporteEnCurso(sb, 'PE', 'cds', 'u1')).toMatchObject({ reporte: 'g12', nombre: 'el G12' });
+    expect(await otroReporteEnCurso(sb, 'PE', 'g12', 'u1')).toMatchObject({ reporte: 'cds' });
+  });
+
+  it('lo que actualiza otra persona no frena', async () => {
+    const sb = supabaseFalso({ g12_actualizaciones: [filaViva('beto@ripley.pe')], st_actualizaciones: [filaViva('beto@ripley.pe')] });
+    expect(await otroReporteEnCurso(sb, 'PE', 'cds', 'u1')).toBeNull();
+    expect(await otroReporteEnCurso(sb, 'PE', 'cds', 'u2')).toMatchObject({ usuarioEmail: 'beto@ripley.pe' });
   });
 
   it('un cambio de días de RT o DT en el ST también ocupa el turno', async () => {
     const sb = supabaseFalso({ st_actualizaciones: [filaViva('ana@ripley.cl', { pasos: [{ clave: 'cambio:pickingRt:0' }] })] });
-    expect((await otroReporteEnCurso(sb, 'CL', 'cds'))?.que).toBe('cambiando días del picking en el Reporte ST');
+    expect((await otroReporteEnCurso(sb, 'CL', 'cds', 'u1'))?.que).toBe('cambiando días del picking en el Reporte ST');
   });
 
   it('no frena una sin latido hace más de 3 minutos, ni una tabla que falta o falla', async () => {
     const vieja = new Date(Date.now() - 4 * 60_000).toISOString();
     const sb = supabaseFalso({
-      g12_actualizaciones: [{ usuario_email: 'x', inicio: vieja, latido: vieja }],
+      g12_actualizaciones: [{ usuario_id: 'u1', usuario_email: 'x', inicio: vieja, latido: vieja }],
       st_actualizaciones: { error: { code: '42P01', message: 'no existe' } },
     });
-    expect(await otroReporteEnCurso(sb, 'PE', 'cds')).toBeNull();
+    expect(await otroReporteEnCurso(sb, 'PE', 'cds', 'u1')).toBeNull();
   });
 
-  it('crear una actualización de CDs da 409 mientras otro reporte del país se actualiza', async () => {
-    const sb = supabaseFalso({ st_actualizaciones: [filaViva('beto@ripley.pe')] });
+  it('crear una actualización de CDs da 409 si la misma persona ya actualiza otro reporte del país', async () => {
+    const sb = supabaseFalso({ st_actualizaciones: [filaViva('ana@ripley.pe')] });
     const datos = new DatosCdsService({ admin: sb } as unknown as SupabaseService);
     await expect(datos.crear('PE', ANA, { dias: 3, desde: '2099-01-01' })).rejects.toThrow(
-      /beto@ripley\.pe está actualizando el Reporte ST de PE/,
+      /Ya estás actualizando el Reporte ST de PE/,
     );
+  });
+
+  it('crear no da 409 si el otro reporte lo actualiza otra persona', async () => {
+    const sb = supabaseFalso({ st_actualizaciones: [filaViva('beto@ripley.pe')] });
+    const datos = new DatosCdsService({ admin: sb } as unknown as SupabaseService);
+    // Pasa el turno; el falso no guarda la fila, así que falla después y por otra cosa
+    await expect(datos.crear('PE', ANA, { dias: 3, desde: '2099-01-01' })).rejects.not.toThrow(/Ya estás/);
   });
 });

@@ -198,8 +198,8 @@ export class HistorialG12Service {
   ): Promise<ActualizacionG12> {
     const enCurso = await this.enCurso(pais);
     if (enCurso) throw this.ocupado(enCurso);
-    // Ni mientras otro reporte del país (el ST, el de CDs) se actualiza
-    await asegurarTurnoDelPais(this.supabase.admin, pais, 'g12');
+    // Ni mientras la misma persona actualiza otro reporte del país (el ST, el de CDs)
+    await asegurarTurnoDelPais(this.supabase.admin, pais, 'g12', usuario.id);
 
     const ahora = new Date().toISOString();
     const { data, error } = await this.supabase.admin

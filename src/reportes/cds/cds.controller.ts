@@ -33,10 +33,10 @@ export class CdsController {
     return this.cdsService.reporte(pais, dias, desde);
   }
 
-  /** GET /reportes/cds/estado?pais=PE → si alguien actualiza (y cuánto lleva), la última, la versión y si otro reporte del país está en curso */
+  /** GET /reportes/cds/estado?pais=PE → si alguien actualiza (y cuánto lleva), la última, la versión y si quien pregunta actualiza otro reporte del país */
   @Get('estado')
-  async estado(@Query() query: PaisDto) {
-    return this.actualizador.estado(query.pais ?? 'PE');
+  async estado(@Usuario() usuario: UsuarioAutenticado, @Query() query: PaisDto) {
+    return this.actualizador.estado(query.pais ?? 'PE', usuario.id);
   }
 
   /** GET /reportes/cds/guardado?pais=PE → el último reporte del país (null si nunca se actualizó) */

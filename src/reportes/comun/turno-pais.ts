@@ -2,11 +2,14 @@ import { ConflictException } from '@nestjs/common';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /*
- * El turno del país entre reportes: no se actualizan dos reportes distintos
- * del mismo país a la vez (el G12, el ST y el de los CDs). Cada reporte ya
- * tiene su turno propio (uno en curso por país, con un índice único); esto
- * mira además los de los otros dos antes de empezar. Perú y Chile van cada
- * uno por su lado: actualizar el de Perú no frena al de Chile.
+ * El turno de cada persona entre reportes: **una misma persona** no actualiza
+ * dos reportes distintos del mismo país a la vez (el G12, el ST y el de los
+ * CDs). Dos personas sí: si Ana actualiza el G12 de Perú, Beto puede
+ * actualizar el ST de Perú al mismo tiempo (2026-12-03).
+ *
+ * Cada reporte ya tiene su turno propio (uno en curso por país, con un índice
+ * único), que vale para todos; esto mira además lo que la misma persona tiene
+ * en curso en los otros dos. Perú y Chile van cada uno por su lado.
  *
  * Se mira justo antes de crear la fila en curso. Si alguna tabla falta (SQL
  * sin correr) o Supabase no responde, no frena a nadie: el turno propio de
@@ -22,6 +25,7 @@ export interface OtroReporteEnCurso {
   nombre: string;
   /** Qué está haciendo, en una frase: «actualizando el G12» */
   que: string;
+  usuarioId: string | null;
   usuarioEmail: string | null;
   inicio: string;
 }
@@ -36,61 +40,83 @@ const TABLAS: Record<ReporteConTurno, { tabla: string; nombre: string }> = {
 const SIN_LATIDO_MS = 3 * 60_000;
 
 interface Fila {
+  usuario_id: string | null;
   usuario_email: string | null;
   inicio: string;
   latido: string | null;
   pasos?: { clave?: string }[] | null;
 }
 
-/** Lo que otro reporte (no `propio`) tiene en curso en el país, o null */
-export async function otroReporteEnCurso(
+/** Lo que los otros reportes (no `propio`) tienen en curso en el país, de quien sea */
+export async function otrosReportesEnCurso(
   supabase: SupabaseClient,
   pais: string,
   propio: ReporteConTurno,
-): Promise<OtroReporteEnCurso | null> {
+): Promise<OtroReporteEnCurso[]> {
   const otros = (Object.keys(TABLAS) as ReporteConTurno[]).filter((r) => r !== propio);
   const filas = await Promise.all(
     otros.map(async (reporte) => {
       try {
         const { data, error } = await supabase
           .from(TABLAS[reporte].tabla)
-          .select(reporte === 'st' ? 'usuario_email, inicio, latido, pasos' : 'usuario_email, inicio, latido')
+          .select(
+            reporte === 'st'
+              ? 'usuario_id, usuario_email, inicio, latido, pasos'
+              : 'usuario_id, usuario_email, inicio, latido',
+          )
           .eq('pais', pais)
           .eq('estado', 'en_curso');
-        if (error || !Array.isArray(data)) return null;
-        const viva = (data as unknown as Fila[]).find(
-          (f) => Date.now() - new Date(f.latido ?? f.inicio).getTime() <= SIN_LATIDO_MS,
-        );
-        if (!viva) return null;
-        // En el ST, un cambio de días de RT o DT desde el reporte usa el mismo turno
-        const cambio = (viva.pasos ?? []).some((p) => p?.clave?.startsWith('cambio:'));
-        return {
-          reporte,
-          nombre: TABLAS[reporte].nombre,
-          que: cambio
-            ? `cambiando días del picking en ${TABLAS[reporte].nombre}`
-            : `actualizando ${TABLAS[reporte].nombre}`,
-          usuarioEmail: viva.usuario_email,
-          inicio: viva.inicio,
-        } satisfies OtroReporteEnCurso;
+        if (error || !Array.isArray(data)) return [];
+        return (data as unknown as Fila[])
+          .filter((f) => Date.now() - new Date(f.latido ?? f.inicio).getTime() <= SIN_LATIDO_MS)
+          .map((viva) => {
+            // En el ST, un cambio de días de RT o DT desde el reporte usa el mismo turno
+            const cambio = (viva.pasos ?? []).some((p) => p?.clave?.startsWith('cambio:'));
+            return {
+              reporte,
+              nombre: TABLAS[reporte].nombre,
+              que: cambio
+                ? `cambiando días del picking en ${TABLAS[reporte].nombre}`
+                : `actualizando ${TABLAS[reporte].nombre}`,
+              usuarioId: viva.usuario_id ?? null,
+              usuarioEmail: viva.usuario_email,
+              inicio: viva.inicio,
+            } satisfies OtroReporteEnCurso;
+          });
       } catch {
-        return null;
+        return [];
       }
     }),
   );
-  return filas.find((f) => f !== null) ?? null;
+  return filas.flat();
 }
 
-/** 409 si otro reporte del país está en curso */
+/** De la lista, el que tiene en curso esa persona, o null */
+export function delUsuario(lista: OtroReporteEnCurso[], usuarioId: string): OtroReporteEnCurso | null {
+  return lista.find((o) => o.usuarioId === usuarioId) ?? null;
+}
+
+/** Lo que esa persona tiene en curso en otro reporte (no `propio`) del país, o null */
+export async function otroReporteEnCurso(
+  supabase: SupabaseClient,
+  pais: string,
+  propio: ReporteConTurno,
+  usuarioId: string,
+): Promise<OtroReporteEnCurso | null> {
+  return delUsuario(await otrosReportesEnCurso(supabase, pais, propio), usuarioId);
+}
+
+/** 409 si esa persona ya actualiza otro reporte del país */
 export async function asegurarTurnoDelPais(
   supabase: SupabaseClient,
   pais: string,
   propio: ReporteConTurno,
+  usuarioId: string,
 ): Promise<void> {
-  const otro = await otroReporteEnCurso(supabase, pais, propio);
+  const otro = await otroReporteEnCurso(supabase, pais, propio, usuarioId);
   if (otro) throw new ConflictException(mensajeOtroReporte(otro, pais));
 }
 
 export function mensajeOtroReporte(o: OtroReporteEnCurso, pais: string): string {
-  return `${o.usuarioEmail ?? 'Otra persona'} está ${o.que} de ${pais}. No se pueden actualizar dos reportes del mismo país a la vez: espera a que termine.`;
+  return `Ya estás ${o.que} de ${pais}. Una misma persona no puede actualizar dos reportes del mismo país a la vez: espera a que termine.`;
 }

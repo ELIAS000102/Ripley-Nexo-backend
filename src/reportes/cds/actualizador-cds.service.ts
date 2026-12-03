@@ -3,7 +3,7 @@ import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.servic
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { hoyEnPais } from '../../nucleo/fechas.js';
 import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
-import { otroReporteEnCurso, type OtroReporteEnCurso } from '../comun/turno-pais.js';
+import { delUsuario, otrosReportesEnCurso, type OtroReporteEnCurso } from '../comun/turno-pais.js';
 import { CdsService } from './cds.service.js';
 import { ConfiguracionCdsService } from './configuracion-cds.service.js';
 import { DatosCdsService, type ActualizacionCds, type PasoCds, type ResumenPeticionesCds } from './datos-cds.service.js';
@@ -21,9 +21,12 @@ export interface EstadoCds {
   ultima: ActualizacionCds | null;
   /** Cuándo se generó el reporte guardado: si cambia, el panel lo vuelve a pedir */
   version: string | null;
-  /** Otro reporte del mismo país en curso (el G12 o el ST): mientras tanto no se puede actualizar */
+  /** Otro reporte del mismo país (el G12 o el ST) que actualiza quien pregunta: mientras tanto esa persona no puede actualizar este */
   otroReporte: OtroReporteEnCurso | null;
 }
+
+/** Lo del país, igual para todos: se guarda un momento */
+type EstadoPais = Omit<EstadoCds, 'otroReporte'> & { otros: OtroReporteEnCurso[] };
 
 /**
  * Las actualizaciones del Reporte de CDs, como las del ST y el G12: **en el
@@ -31,15 +34,15 @@ export interface EstadoCds {
  * momento y puede cerrar la pestaña o cambiar de país; el backend sigue con
  * el token de esa persona y, al terminar, guarda el reporte para todos.
  *
- * Una a la vez por país, y ninguna mientras otro reporte del mismo país se
- * actualiza. Perú y Chile se pueden actualizar a la vez.
+ * Una a la vez por país, y nadie actualiza este mientras actualiza otro reporte
+ * del mismo país (otra persona sí puede). Perú y Chile se pueden actualizar a la vez.
  */
 @Injectable()
 export class ActualizadorCdsService {
   private readonly logger = new Logger(ActualizadorCdsService.name);
   /** Las que corren en este proceso, y quién pidió cancelarlas */
   private readonly enMarcha = new Map<string, { cancelar: string | null; corrida?: Promise<void> }>();
-  private readonly estados = new Map<string, { hasta: number; promesa: Promise<EstadoCds> }>();
+  private readonly estados = new Map<string, { hasta: number; promesa: Promise<EstadoPais> }>();
 
   constructor(
     private readonly cds: CdsService,
@@ -93,18 +96,27 @@ export class ActualizadorCdsService {
     return { cancelada: true };
   }
 
-  /** Lo que está pasando en el país: lo pregunta cada panel abierto cada pocos segundos */
-  estado(pais: string): Promise<EstadoCds> {
+  /**
+   * Lo que está pasando en el país: lo pregunta cada panel abierto cada pocos
+   * segundos. Lo del país se guarda un momento para todos; de los otros
+   * reportes, a cada uno solo le toca lo que tiene en curso él mismo.
+   */
+  async estado(pais: string, usuarioId: string): Promise<EstadoCds> {
+    const { otros, ...resto } = await this.estadoDelPais(pais);
+    return { ...resto, otroReporte: delUsuario(otros, usuarioId) };
+  }
+
+  private estadoDelPais(pais: string): Promise<EstadoPais> {
     const guardado = this.estados.get(pais);
     if (guardado && guardado.hasta > Date.now()) return guardado.promesa;
     const promesa = (async () => {
-      const [enCurso, ultima, version, otroReporte] = await Promise.all([
+      const [enCurso, ultima, version, otros] = await Promise.all([
         this.datos.enCurso(pais),
         this.datos.ultima(pais),
         this.datos.versionReporte(pais),
-        otroReporteEnCurso(this.supabase.admin, pais, 'cds'),
+        otrosReportesEnCurso(this.supabase.admin, pais, 'cds'),
       ]);
-      return { enCurso, ultima, version, otroReporte };
+      return { enCurso, ultima, version, otros };
     })();
     this.estados.set(pais, { hasta: Date.now() + ESTADO_MS, promesa });
     promesa.catch(() => this.estados.delete(pais));
