@@ -6,11 +6,12 @@ import { CdsController } from './cds.controller.js';
 import { CdsService } from './cds.service.js';
 import { ConfiguracionCdsService } from './configuracion-cds.service.js';
 import { DatosCdsService } from './datos-cds.service.js';
+import { IdsCdsService } from './ids-cds.service.js';
 
 @Module({
   imports: [RipleyModule, ReportesComunModule],
   controllers: [CdsController],
-  providers: [CdsService, ConfiguracionCdsService, DatosCdsService, ActualizadorCdsService],
+  providers: [CdsService, ConfiguracionCdsService, DatosCdsService, IdsCdsService, ActualizadorCdsService],
   // La configuración de los CDs la usa también la agente: para reconocerlos y reasignar
   exports: [CdsService, ConfiguracionCdsService],
 })

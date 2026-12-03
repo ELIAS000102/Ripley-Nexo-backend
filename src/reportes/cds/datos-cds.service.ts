@@ -1,13 +1,17 @@
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
-import { esDuplicado, falloSupabase, faltaTabla } from '../../nucleo/supabase/errores.js';
+import { leerTodo } from '../../nucleo/supabase/leer-todo.js';
+import { esDuplicado, falloSupabase, faltaColumna, faltaTabla } from '../../nucleo/supabase/errores.js';
+import { sumarDias } from '../../nucleo/fechas.js';
 import { asegurarTurnoDelPais } from '../comun/turno-pais.js';
-import type { ReporteCds } from './interfaces/reporte-cds.interface.js';
+import type { PeticionCds, ReporteCds } from './interfaces/reporte-cds.interface.js';
 
 /** Sin latido en este tiempo, una actualización quedó abandonada (el backend se reinició a mitad) */
 const ABANDONADA_MS = 3 * 60_000;
 const DIAS_HISTORIAL = 30;
+/** El día del historial se cuenta en la hora del país */
+const DESFASE: Record<string, string> = { PE: '-05:00', CL: '-03:00' };
 const SQL = 'Faltan las tablas del Reporte de CDs en Supabase: ejecuta docs/sql/supabase/11-reporte-cds.sql.';
 
 export type EstadoActualizacionCds = 'en_curso' | 'terminada' | 'cancelada' | 'abandonada' | 'fallida';
@@ -38,6 +42,17 @@ export interface ActualizacionCds {
   pasos: PasoCds[];
   /** Los días y desde cuándo se pidió */
   parametros: { dias: number; desde: string } | null;
+  /** Al terminar: cuántas peticiones a Ripley hubo y cómo salieron */
+  resumen: ResumenPeticionesCds | null;
+}
+
+export interface ResumenPeticionesCds {
+  total: number;
+  error: number;
+  sinDatos: number;
+  omitidas: number;
+  /** Las que tuvieron que buscar sus ids en Ripley */
+  consultados: number;
 }
 
 /** El reporte guardado: el de siempre, con quién y cuándo lo generó */
@@ -61,6 +76,22 @@ interface FilaActualizacion {
   error: string | null;
   pasos?: PasoCds[] | null;
   parametros?: { dias: number; desde: string } | null;
+  resumen?: ResumenPeticionesCds | null;
+}
+
+interface FilaPeticion {
+  orden: number;
+  cd: string;
+  cd_nombre: string;
+  tipo: PeticionCds['tipo'];
+  jornada: string | null;
+  agenda: string | null;
+  estado: PeticionCds['estado'];
+  pedido: PeticionCds['pedido'] | null;
+  mensaje: string | null;
+  inicio: string | null;
+  ms: number | null;
+  ids: 'guardados' | 'consultados' | null;
 }
 
 const aActualizacion = (f: FilaActualizacion): ActualizacionCds => ({
@@ -77,6 +108,7 @@ const aActualizacion = (f: FilaActualizacion): ActualizacionCds => ({
   error: f.error,
   pasos: f.pasos ?? [],
   parametros: f.parametros ?? null,
+  resumen: f.resumen ?? null,
 });
 
 /**
@@ -185,12 +217,104 @@ export class DatosCdsService {
     return (data ?? []).length > 0;
   }
 
-  async terminar(id: string, estado: Exclude<EstadoActualizacionCds, 'en_curso'>, error?: string | null) {
-    await this.supabase.admin
+  async terminar(
+    id: string,
+    estado: Exclude<EstadoActualizacionCds, 'en_curso'>,
+    error?: string | null,
+    resumen?: ResumenPeticionesCds,
+  ) {
+    const cambio = { estado, fin: new Date().toISOString(), error: error ?? null, actual: null };
+    const r = await this.supabase.admin
       .from('cds_actualizaciones')
-      .update({ estado, fin: new Date().toISOString(), error: error ?? null, actual: null })
+      .update(resumen ? { ...cambio, resumen } : cambio)
       .eq('id', id)
       .eq('estado', 'en_curso');
+    // Sin la columna (SQL sin poner al día) termina igual, sin el resumen
+    if (r?.error && resumen && faltaColumna(r.error))
+      await this.supabase.admin.from('cds_actualizaciones').update(cambio).eq('id', id).eq('estado', 'en_curso');
+  }
+
+  // ───────── El historial: las actualizaciones y sus peticiones ─────────
+
+  /** Las peticiones según terminan. Sin la tabla, la actualización sigue sin ellas */
+  async guardarPeticiones(actualizacionId: string, peticiones: PeticionCds[]): Promise<void> {
+    if (!peticiones.length) return;
+    const { error } = await this.supabase.admin.from('cds_peticiones').insert(
+      peticiones.map((p) => ({
+        actualizacion_id: actualizacionId,
+        orden: p.orden,
+        cd: p.cd,
+        cd_nombre: p.cdNombre,
+        tipo: p.tipo,
+        jornada: p.jornada,
+        agenda: p.agenda,
+        estado: p.estado,
+        pedido: p.pedido,
+        mensaje: p.mensaje,
+        inicio: p.meta?.inicio ?? null,
+        ms: p.meta?.ms ?? null,
+        ids: p.meta?.ids ?? null,
+      })),
+    );
+    if (error)
+      this.logger.warn(
+        faltaTabla(error)
+          ? `Falta la tabla cds_peticiones: ${SQL}`
+          : `No se pudieron guardar las peticiones del Reporte de CDs: ${error.message}`,
+      );
+  }
+
+  /** Las actualizaciones del país, las últimas primero; con `dia`, solo las de ese día (hora del país) */
+  async historial(pais: string, filtro: { dia?: string; limite?: number } = {}): Promise<ActualizacionCds[]> {
+    let consulta = this.supabase.admin.from('cds_actualizaciones').select('*').eq('pais', pais);
+    if (filtro.dia) {
+      const desfase = DESFASE[pais] ?? DESFASE.PE;
+      consulta = consulta
+        .gte('inicio', `${filtro.dia}T00:00:00${desfase}`)
+        .lt('inicio', `${sumarDias(filtro.dia, 1)}T00:00:00${desfase}`);
+    }
+    const { data, error } = await consulta.order('inicio', { ascending: false }).limit(filtro.limite ?? 60);
+    if (error) {
+      if (faltaTabla(error)) return [];
+      falloSupabase(this.logger, error, 'leer el historial del Reporte de CDs');
+    }
+    return ((data ?? []) as FilaActualizacion[]).map(aActualizacion);
+  }
+
+  /** Una actualización con todas sus peticiones, en orden */
+  async actualizacion(pais: string, id: string): Promise<{ actualizacion: ActualizacionCds; peticiones: PeticionCds[] }> {
+    const { data, error } = await this.supabase.admin
+      .from('cds_actualizaciones')
+      .select('*')
+      .eq('id', id)
+      .eq('pais', pais)
+      .maybeSingle();
+    if (error) falloSupabase(this.logger, error, 'leer la actualización del Reporte de CDs');
+    if (!data) throw new NotFoundException(`Esa actualización no existe (se guardan ${DIAS_HISTORIAL} días).`);
+    const { data: filas, error: e2 } = await leerTodo((desde, hasta) =>
+      this.supabase.admin
+        .from('cds_peticiones')
+        .select('*')
+        .eq('actualizacion_id', id)
+        .order('orden')
+        .range(desde, hasta),
+    );
+    if (e2 && !faltaTabla(e2)) falloSupabase(this.logger, e2, 'leer las peticiones del Reporte de CDs');
+    return {
+      actualizacion: aActualizacion(data as FilaActualizacion),
+      peticiones: ((filas ?? []) as FilaPeticion[]).map((f) => ({
+        orden: f.orden,
+        cd: f.cd,
+        cdNombre: f.cd_nombre,
+        tipo: f.tipo,
+        jornada: f.jornada,
+        agenda: f.agenda,
+        estado: f.estado,
+        pedido: f.pedido ?? {},
+        mensaje: f.mensaje,
+        meta: f.inicio ? { inicio: f.inicio, ms: f.ms ?? 0, ids: f.ids } : null,
+      })),
+    };
   }
 
   // ───────── El reporte de cada país ─────────

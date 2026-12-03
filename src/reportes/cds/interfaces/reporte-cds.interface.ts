@@ -77,3 +77,56 @@ export interface ReporteCds {
     fallidas: FalloReporte[];
   };
 }
+
+/**
+ * Una petición a Ripley de una actualización del reporte, como en el ST: qué
+ * se pidió, cómo salió y si fue con los ids guardados o hubo que buscarlos.
+ *
+ * - `agendas`: buscar el almacén y sus agendas de picking (solo cuando no hay
+ *   ids guardados, o cambió el CD);
+ * - `capacidad`: los días de una agenda.
+ */
+export interface PeticionCds {
+  orden: number;
+  /** Código del CD */
+  cd: string;
+  /** Su nombre en el reporte (el primer alias, o el nombre) */
+  cdNombre: string;
+  tipo: 'agendas' | 'capacidad';
+  jornada: string | null;
+  agenda: string | null;
+  pedido: Record<string, string | number | null>;
+  /** `sin_datos`: Ripley respondió sin días en el rango (o la agenda no tiene capacidades) */
+  estado: 'ok' | 'sin_datos' | 'omitida' | 'error';
+  mensaje: string | null;
+  meta: { inicio: string; ms: number; ids: 'guardados' | 'consultados' | null } | null;
+}
+
+/** Una agenda de picking de un CD, ya resuelta: lo que hace falta para pedir sus días */
+export interface AgendaIdsCd {
+  jornada: string;
+  /** El id de la capacidad de esta agenda en este almacén */
+  scheduleId: string;
+  nombre: string;
+  activa: boolean;
+}
+
+/**
+ * Los ids de Ripley de un CD. Se buscan una vez (el almacén, sus agendas y el
+ * catálogo de servicios) y se guardan en `cds_ids`: las actualizaciones
+ * siguientes piden directo los días de cada agenda. La `firma` es el código y
+ * las jornadas configuradas: si cambian, se vuelven a buscar.
+ */
+export interface IdsCd {
+  code: string;
+  firma: string;
+  warehouseId: string;
+  agendas: AgendaIdsCd[];
+  /** Las jornadas que tiene en Ripley y no forman su reporte */
+  excluidas: string[];
+  /** Agendas de sus jornadas sin capacidad en este almacén o sin servicio */
+  sinCapacidad: { jornada: string | null; agenda: string }[];
+  /** Todas las jornadas que tiene en Ripley (para elegirlas en la configuración) */
+  todas: string[];
+  consultadoEn: string;
+}

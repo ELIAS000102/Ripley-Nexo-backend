@@ -6,7 +6,8 @@ import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
 import { otroReporteEnCurso, type OtroReporteEnCurso } from '../comun/turno-pais.js';
 import { CdsService } from './cds.service.js';
 import { ConfiguracionCdsService } from './configuracion-cds.service.js';
-import { DatosCdsService, type ActualizacionCds, type PasoCds } from './datos-cds.service.js';
+import { DatosCdsService, type ActualizacionCds, type PasoCds, type ResumenPeticionesCds } from './datos-cds.service.js';
+import type { PeticionCds } from './interfaces/reporte-cds.interface.js';
 
 /** Cada cuánto da señal de vida, también mientras espera a Ripley */
 const LATIDO_MS = 30_000;
@@ -119,8 +120,27 @@ export class ActualizadorCdsService {
       let pasos: PasoCds[] = [];
       let hechas = 0;
       const cancelada = () => this.enMarcha.get(a.id)?.cancelar ?? null;
+      // Las peticiones a Ripley, para «Solicitudes»: se guardan según terminan las agendas
+      const todas: PeticionCds[] = [];
+      let pendientes: PeticionCds[] = [];
+      const volcar = async () => {
+        const lote = pendientes;
+        pendientes = [];
+        await this.datos.guardarPeticiones(a.id, lote).catch(() => undefined);
+      };
+      const resumen = (): ResumenPeticionesCds => ({
+        total: todas.length,
+        error: todas.filter((p) => p.estado === 'error').length,
+        sinDatos: todas.filter((p) => p.estado === 'sin_datos').length,
+        omitidas: todas.filter((p) => p.estado === 'omitida').length,
+        consultados: todas.filter((p) => p.meta?.ids === 'consultados').length,
+      });
       try {
         const r = await this.cds.reporte(a.pais, dias, desde, {
+          peticion: (p) => {
+            todas.push(p);
+            pendientes.push(p);
+          },
           // Un paso por CD, con sus agendas
           agendas: async (porCd) => {
             pasos = porCd.map(({ cd, total }) => ({
@@ -132,6 +152,7 @@ export class ActualizadorCdsService {
             }));
             const total = pasos.reduce((n, p) => n + p.total, 0);
             await this.datos.latir(a.id, { total, hechas: 0, actual: null, pasos });
+            await volcar();
           },
           agenda: async ({ cd, ok }) => {
             this.estados.delete(a.pais);
@@ -142,12 +163,14 @@ export class ActualizadorCdsService {
               if (!ok) paso.errores++;
             }
             const sigue = await this.datos.latir(a.id, { hechas, actual: paso?.titulo ?? cd, pasos });
+            await volcar();
             return sigue && !cancelada();
           },
         });
+        await volcar();
         const quien = cancelada();
         if (quien) {
-          await this.datos.terminar(a.id, 'cancelada', `Cancelada por ${quien}.`);
+          await this.datos.terminar(a.id, 'cancelada', `Cancelada por ${quien}.`, resumen());
           return;
         }
         // Si la dieron por abandonada (o la cancelaron desde otro servidor) mientras tanto, no pisa lo que haya
@@ -163,10 +186,12 @@ export class ActualizadorCdsService {
           a.id,
           'terminada',
           fallidas ? `${fallidas} ${fallidas === 1 ? 'agenda falló' : 'agendas fallaron'}.` : null,
+          resumen(),
         );
       } catch (e) {
         this.logger.error(`Reporte de CDs de ${a.pais}: ${(e as Error).message}`);
-        await this.datos.terminar(a.id, 'fallida', (e as Error).message).catch(() => undefined);
+        await volcar();
+        await this.datos.terminar(a.id, 'fallida', (e as Error).message, resumen()).catch(() => undefined);
       } finally {
         clearInterval(latido);
         this.enMarcha.delete(a.id);

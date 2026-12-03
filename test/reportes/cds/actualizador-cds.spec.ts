@@ -37,6 +37,7 @@ function datosFalsos() {
   const filas: ActualizacionCds[] = [];
   const guardados: Record<string, ReporteCdsGuardado> = {};
   const latidos: Array<{ hechas?: number; total?: number; pasos?: unknown }> = [];
+  const peticiones: Array<{ id: string; orden: number; estado: string }> = [];
   let n = 0;
   const datos = {
     enCurso: vi.fn(async (pais: string) => filas.find((f) => f.pais === pais && f.estado === 'en_curso') ?? null),
@@ -58,6 +59,7 @@ function datosFalsos() {
         error: null,
         pasos: [],
         parametros,
+        resumen: null,
       };
       filas.push(f);
       return { ...f };
@@ -69,16 +71,22 @@ function datosFalsos() {
       Object.assign(f, structuredClone(avance));
       return true;
     }),
-    terminar: vi.fn(async (id: string, estado: ActualizacionCds['estado'], error?: string | null) => {
-      const f = filas.find((x) => x.id === id);
-      if (f && f.estado === 'en_curso') Object.assign(f, { estado, error: error ?? null, fin: new Date().toISOString() });
+    terminar: vi.fn(
+      async (id: string, estado: ActualizacionCds['estado'], error?: string | null, resumen?: unknown) => {
+        const f = filas.find((x) => x.id === id);
+        if (f && f.estado === 'en_curso')
+          Object.assign(f, { estado, error: error ?? null, fin: new Date().toISOString(), resumen: resumen ?? null });
+      },
+    ),
+    guardarPeticiones: vi.fn(async (id: string, lote: Array<{ orden: number; estado: string }>) => {
+      peticiones.push(...lote.map((p) => ({ id, orden: p.orden, estado: p.estado })));
     }),
     guardarReporte: vi.fn(async (pais: string, r: ReporteCdsGuardado) => {
       guardados[pais] = r;
     }),
     versionReporte: vi.fn(async (pais: string) => guardados[pais]?.generado ?? null),
   };
-  return { datos: datos as unknown as DatosCdsService, filas, guardados, latidos, espias: datos };
+  return { datos: datos as unknown as DatosCdsService, filas, guardados, latidos, peticiones, espias: datos };
 }
 
 /**
@@ -94,6 +102,18 @@ function cdsFalso(o: { falla?: string; tras?: (hechas: number) => void } = {}) {
     for (const [i, code] of tareas.entries()) {
       const ok = !(o.falla === code && i % 2 === 1);
       if (!ok) fallidas.push({ cd: code, jornada: 'AM', error: 'HTTP 500' });
+      seguir?.peticion?.({
+        orden: i + 1,
+        cd: code,
+        cdNombre: code,
+        tipo: 'capacidad',
+        jornada: 'AM',
+        agenda: `${code} AM`,
+        pedido: { codigo: code },
+        estado: ok ? 'ok' : 'error',
+        mensaje: ok ? null : 'HTTP 500',
+        meta: { inicio: new Date().toISOString(), ms: 5, ids: i < 2 ? 'consultados' : 'guardados' },
+      });
       hechas++;
       o.tras?.(hechas);
       if (seguir?.agenda && !(await seguir.agenda({ cd: code, ok }))) break;
@@ -177,6 +197,16 @@ describe('Actualizar el Reporte de CDs en segundo plano', () => {
     expect(m.filas[0]).toMatchObject({ estado: 'terminada', error: null, hechas: 4, total: 4 });
     expect(m.guardados.PE).toMatchObject({ usuarioEmail: 'ana@ripley.pe', actualizacionId: fila.id });
     expect(m.guardados.PE.generado).toEqual(expect.any(String));
+  });
+
+  it('cada petición a Ripley queda en «Solicitudes» según termina, con el resumen al final', async () => {
+    const m = montar({ falla: '20027' });
+    const fila = await m.lanzar();
+    expect(m.peticiones.map((p) => p.orden)).toEqual([1, 2, 3, 4]);
+    expect(m.peticiones.every((p) => p.id === fila.id)).toBe(true);
+    // Se van guardando agenda por agenda, no todas al final
+    expect(m.espias.guardarPeticiones.mock.calls.filter(([, lote]) => lote.length).length).toBe(4);
+    expect(m.filas[0].resumen).toEqual({ total: 4, error: 1, sinDatos: 0, omitidas: 0, consultados: 2 });
   });
 
   it('las agendas que no responden quedan en su CD y en el error, pero el reporte se guarda igual', async () => {

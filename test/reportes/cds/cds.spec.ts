@@ -7,7 +7,8 @@ import { ReporteAgenteService } from '../../../src/agente/consultas/reporte/repo
 import { ConfiguracionReportesService } from '../../../src/reportes/comun/configuracion-reportes.service.js';
 import { CdsService } from '../../../src/reportes/cds/cds.service.js';
 import { ConfiguracionCdsService } from '../../../src/reportes/cds/configuracion-cds.service.js';
-import type { Cd } from '../../../src/reportes/cds/interfaces/reporte-cds.interface.js';
+import type { Cd, IdsCd, PeticionCds } from '../../../src/reportes/cds/interfaces/reporte-cds.interface.js';
+import type { IdsCdsService } from '../../../src/reportes/cds/ids-cds.service.js';
 import { CDS_DE_PRUEBA, configuracionCdsFalsa } from '../../fixtures/cds.js';
 
 /**
@@ -289,5 +290,130 @@ describe('El reporte de los CDs para la agente', () => {
     await expect(servicio.consultar(USUARIO as never, { pais: 'PE', dias: 1, cd: 'lurin' } as never)).rejects.toThrow(
       'Los que hay: 20026 (CD Villa El Salvador), 20096 (CD Aldea 6)',
     );
+  });
+});
+
+/** Los ids guardados de los CDs, en memoria */
+function idsFalsos(inicial: IdsCd[] = []) {
+  const filas = new Map(inicial.map((x) => [x.code, x]));
+  const servicio = {
+    cargar: vi.fn(async () => new Map(filas)),
+    guardar: vi.fn(async (_pais: string, lista: IdsCd[]) => {
+      for (const x of lista) filas.set(x.code, x);
+      return null;
+    }),
+    olvidar: vi.fn(async (_pais: string, codes?: string[]) => {
+      for (const c of codes ?? [...filas.keys()]) filas.delete(c);
+      return 1;
+    }),
+  };
+  return { servicio: servicio as unknown as IdsCdsService, filas, espias: servicio };
+}
+
+describe('Los ids de Ripley de los CDs', () => {
+  const villa = { PE: [cd('20026', ['ST', 'S'])] };
+  const guardadosVilla = (extra: Partial<IdsCd> = {}): IdsCd => ({
+    code: '20026',
+    firma: '20026|S,ST',
+    warehouseId: 'w-20026',
+    agendas: [
+      { jornada: 'ST', scheduleId: 'c-st', nombre: 'Agenda st', activa: true },
+      { jornada: 'S', scheduleId: 'c-s', nombre: 'Agenda s', activa: true },
+    ],
+    excluidas: ['RL'],
+    sinCapacidad: [],
+    todas: ['ST', 'S', 'RL'],
+    consultadoEn: new Date().toISOString(),
+    ...extra,
+  });
+
+  it('la primera vez los busca (almacén, agendas y servicios), los guarda y anota la petición', async () => {
+    const { catalogos } = ripley();
+    const espiaOficina = vi.spyOn(catalogos, 'oficinaPorCodigo');
+    const ids = idsFalsos();
+    const peticiones: PeticionCds[] = [];
+    await new CdsService(catalogos, configuracionCdsFalsa(villa), ids.servicio).reporte('PE', 2, '2026-10-09', {
+      peticion: (p) => peticiones.push(p),
+    });
+    expect(espiaOficina).toHaveBeenCalledTimes(1);
+    expect(ids.filas.get('20026')).toMatchObject({
+      firma: '20026|S,ST',
+      warehouseId: 'w-20026',
+      excluidas: ['RL'],
+      agendas: [
+        expect.objectContaining({ jornada: 'ST', scheduleId: 'c-st' }),
+        expect.objectContaining({ jornada: 'S', scheduleId: 'c-s' }),
+      ],
+    });
+    expect(peticiones.map((p) => [p.orden, p.tipo, p.meta?.ids])).toEqual([
+      [1, 'agendas', 'consultados'],
+      [2, 'capacidad', 'consultados'],
+      [3, 'capacidad', 'consultados'],
+    ]);
+  });
+
+  it('con los ids guardados pide directo los días de cada agenda, sin buscar el almacén ni el catálogo', async () => {
+    const { catalogos, capacidadesDePicking } = ripley();
+    const oficina = vi.spyOn(catalogos, 'oficinaPorCodigo');
+    const servicios = vi.spyOn(catalogos, 'mapaServicios');
+    const ids = idsFalsos([guardadosVilla()]);
+    const peticiones: PeticionCds[] = [];
+    const r = await new CdsService(catalogos, configuracionCdsFalsa(villa), ids.servicio).reporte(
+      'PE',
+      2,
+      '2026-10-09',
+      { peticion: (p) => peticiones.push(p) },
+    );
+    expect(oficina).not.toHaveBeenCalled();
+    expect(servicios).not.toHaveBeenCalled();
+    expect(capacidadesDePicking.mock.calls.map((c) => c[0]).sort()).toEqual(['c-s', 'c-st']);
+    expect(r.excluidas).toEqual({ 20026: ['RL'] });
+    expect(peticiones.every((p) => p.tipo === 'capacidad' && p.meta?.ids === 'guardados')).toBe(true);
+    expect(ids.espias.guardar).not.toHaveBeenCalled();
+  });
+
+  it('se vuelven a buscar si cambian las jornadas del CD o tienen más de una semana', async () => {
+    for (const viejo of [
+      guardadosVilla({ firma: '20026|ST' }),
+      guardadosVilla({ consultadoEn: new Date(Date.now() - 8 * 86_400_000).toISOString() }),
+    ]) {
+      const { catalogos } = ripley();
+      const oficina = vi.spyOn(catalogos, 'oficinaPorCodigo');
+      await new CdsService(catalogos, configuracionCdsFalsa(villa), idsFalsos([viejo]).servicio).reporte(
+        'PE',
+        2,
+        '2026-10-09',
+      );
+      expect(oficina).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('una agenda guardada que da error deja el CD para buscarlo de nuevo la próxima vez', async () => {
+    const { catalogos, capacidadesDePicking } = ripley();
+    capacidadesDePicking.mockRejectedValueOnce(new Error('HTTP 400'));
+    const ids = idsFalsos([guardadosVilla()]);
+    const peticiones: PeticionCds[] = [];
+    await new CdsService(catalogos, configuracionCdsFalsa(villa), ids.servicio).reporte('PE', 2, '2026-10-09', {
+      peticion: (p) => peticiones.push(p),
+    });
+    expect(ids.espias.olvidar).toHaveBeenCalledWith('PE', ['20026']);
+    expect(peticiones.filter((p) => p.estado === 'error')).toHaveLength(1);
+  });
+
+  it('al guardar la configuración se buscan los que faltan; un CD que falla no frena a los demás', async () => {
+    const { catalogos } = ripley();
+    const oficina = vi.spyOn(catalogos, 'oficinaPorCodigo').mockImplementation(async (code: string) => {
+      if (code === '20099') throw new Error('No existe el almacén 20099');
+      return { id: 'w-20026', code: '20026' } as never;
+    });
+    const config = configuracionCdsFalsa({ PE: [cd('20026', ['ST', 'S']), cd('20099', ['ST'])] });
+    const ids = idsFalsos();
+    const r = await new CdsService(catalogos, config, ids.servicio).asegurarIds('PE');
+    expect(r).toEqual({ guardados: 1, buscados: 1, errores: ['20099 CD 20099: No existe el almacén 20099'] });
+    expect([...ids.filas.keys()]).toEqual(['20026']);
+    // Ya guardados: no se vuelven a buscar
+    oficina.mockClear();
+    expect(await new CdsService(catalogos, config, ids.servicio).asegurarIds('PE')).toMatchObject({ buscados: 0 });
+    expect(oficina).toHaveBeenCalledTimes(1);
   });
 });

@@ -8,7 +8,8 @@ import { CdsService } from './cds.service.js';
 import { ConfiguracionCdsService } from './configuracion-cds.service.js';
 import { DatosCdsService } from './datos-cds.service.js';
 import { GuardarConfiguracionCdsDto } from './dto/configuracion-cds.dto.js';
-import { ReporteCdsDto } from './dto/reporte-cds.dto.js';
+import { ListarActualizacionesCdsDto, OlvidarIdsCdsDto, ReporteCdsDto } from './dto/reporte-cds.dto.js';
+import { IdsCdsService, idsVigentes } from './ids-cds.service.js';
 
 /**
  * Reporte pivote de uso de capacidad (CD × jornada × día) para un rango de
@@ -22,6 +23,7 @@ export class CdsController {
     private readonly configuracion: ConfiguracionCdsService,
     private readonly actualizador: ActualizadorCdsService,
     private readonly datos: DatosCdsService,
+    private readonly ids: IdsCdsService,
   ) {}
 
   /** GET /reportes/cds?pais=PE&dias=3 → el reporte al momento, sin guardarlo (lo que se usaba antes) */
@@ -51,6 +53,18 @@ export class CdsController {
     return this.actualizador.lanzar(usuario, query.pais ?? 'PE', { dias: query.dias, desde: query.desde });
   }
 
+  /** GET /reportes/cds/actualizaciones?pais=PE[&dia=2026-12-03] — el historial (30 días), las últimas primero */
+  @Get('actualizaciones')
+  async historial(@Query() query: ListarActualizacionesCdsDto) {
+    return this.datos.historial(query.pais ?? 'PE', { dia: query.dia, limite: query.limite });
+  }
+
+  /** GET /reportes/cds/actualizaciones/:id?pais=PE — una actualización con cada petición a Ripley */
+  @Get('actualizaciones/:id')
+  async actualizacion(@Query() query: PaisDto, @Param('id', ParseUUIDPipe) id: string) {
+    return this.datos.actualizacion(query.pais ?? 'PE', id);
+  }
+
   /** POST /reportes/cds/actualizaciones/:id/cancelar?pais=PE */
   @Post('actualizaciones/:id/cancelar')
   @HttpCode(200)
@@ -68,7 +82,11 @@ export class CdsController {
     return this.configuracion.configuracion(query.pais ?? 'PE');
   }
 
-  /** PUT /reportes/cds/configuracion?pais=PE → reemplaza los CDs del país, enteros */
+  /**
+   * PUT /reportes/cds/configuracion?pais=PE → reemplaza los CDs del país, enteros,
+   * y busca los ids de Ripley de los que no los tengan: la próxima
+   * actualización ya va directo a los días de cada agenda.
+   */
   @Auditar('reporte-cd.configurar')
   @Put('configuracion')
   async guardarConfiguracion(
@@ -76,6 +94,42 @@ export class CdsController {
     @Body() body: GuardarConfiguracionCdsDto,
     @Usuario() usuario: UsuarioAutenticado,
   ) {
-    return this.configuracion.guardar(query.pais ?? 'PE', body, usuario);
+    const pais = query.pais ?? 'PE';
+    const r = await this.configuracion.guardar(pais, body, usuario);
+    // Si Ripley no responde, la configuración queda guardada igual: los ids se buscan al actualizar
+    const ids = await this.cdsService
+      .asegurarIds(pais)
+      .catch((e: Error) => ({ guardados: 0, buscados: 0, errores: [e.message] }));
+    return { ...r, ids };
+  }
+
+  /** GET /reportes/cds/ids?pais=PE → los ids guardados de cada CD configurado, y si siguen valiendo */
+  @Get('ids')
+  async verIds(@Query() query: PaisDto) {
+    const pais = query.pais ?? 'PE';
+    const [cds, guardados] = await Promise.all([this.configuracion.cds(pais), this.ids.cargar(pais)]);
+    return {
+      cds: cds.map((cd) => {
+        const g = guardados.get(cd.code);
+        return {
+          code: cd.code,
+          guardados: !!g,
+          vigentes: idsVigentes(g, cd),
+          consultadoEn: g?.consultadoEn ?? null,
+          agendas: g?.agendas.map((a) => ({ jornada: a.jornada, nombre: a.nombre, activa: a.activa })) ?? [],
+          excluidas: g?.excluidas ?? [],
+          sinCapacidad: g?.sinCapacidad ?? [],
+          todas: g?.todas ?? [],
+        };
+      }),
+    };
+  }
+
+  /** POST /reportes/cds/ids/olvidar?pais=PE { codes? } → se vuelven a buscar en la próxima actualización */
+  @Auditar('reporte-cd.olvidar-ids')
+  @Post('ids/olvidar')
+  @HttpCode(200)
+  async olvidarIds(@Query() query: PaisDto, @Body() body: OlvidarIdsCdsDto) {
+    return { olvidados: await this.ids.olvidar(query.pais ?? 'PE', body?.codes) };
   }
 }
