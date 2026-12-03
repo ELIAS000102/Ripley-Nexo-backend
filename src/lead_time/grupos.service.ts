@@ -6,7 +6,13 @@ import { SupabaseService } from '../nucleo/supabase/supabase.service.js';
 import type { GrupoDto, TipoGrupo } from './dto/lead-time.dto.js';
 import { fechasDeVentaOpl } from './mallas/malla.calculo.js';
 import { MallasService } from './mallas/mallas.service.js';
-import { fechasDeVenta } from './matrices/matriz.calculo.js';
+import {
+  fechasDeVenta,
+  sinFechas,
+  tieneTransferenciaYRecepcion,
+  type FechaDeEtapa,
+} from './matrices/matriz.calculo.js';
+import { aEstructura, ESTRUCTURA_ANTIGUA, erroresDeEstructura, type TipoEtapa } from './matrices/matriz.etapas.js';
 import { MatricesService } from './matrices/matrices.service.js';
 import { FALTA_SQL_LEAD_TIME, nombreBase, type CabeceraVersion, type VigenciaTienda } from './versionado.service.js';
 import { esDuplicado, falloSupabase } from '../nucleo/supabase/errores.js';
@@ -20,6 +26,12 @@ export interface GrupoLeadtime {
   nombre: string;
   descripcion: string;
   tipo: TipoGrupo;
+  /**
+   * Solo matrices: sus etapas en orden. `null` es la de siempre
+   * (transferencia, otro, recepción). Vale para las próximas cargas y para las
+   * versiones de antes, que no guardaron la suya.
+   */
+  etapas: TipoEtapa[] | null;
   creadoEn: string;
 }
 
@@ -29,6 +41,8 @@ interface FilaGrupo {
   nombre: string;
   descripcion: string | null;
   tipo: TipoGrupo;
+  /** No viene si la base es de antes de las matrices por etapas */
+  etapas?: string[] | null;
   creado_en: string;
   actualizado_por: string | null;
   actualizado_en: string;
@@ -41,8 +55,11 @@ export interface FechasDeCodigo {
   /** Con qué se calculó: la base ("Valle" o "Regular") o el nombre del evento */
   usada?: string;
   venta?: string;
-  transferencia?: string;
-  recepcion?: string;
+  /** En las matrices: `null` si su estructura no tiene esa etapa */
+  transferencia?: string | null;
+  recepcion?: string | null;
+  /** En las matrices: la fecha de cada etapa que cuenta, en orden */
+  porEtapa?: FechaDeEtapa[];
   /** En las mallas: la OPL y el flujo de la malla ("4014" y "S" de "4014/S") */
   opl?: string;
   servicio?: string;
@@ -54,6 +71,10 @@ export interface FechasDeCodigo {
 }
 
 const dentroDe = (fecha: string, v: VigenciaTienda) => v.desde <= fecha && fecha <= v.hasta;
+
+/** Si el Reporte ST puede cruzar el grupo: sus matrices llevan de una transferencia a una recepción */
+const sirveAlSt = (g: { tipo: TipoGrupo; etapas?: readonly TipoEtapa[] | null }) =>
+  g.tipo === 'matriz' && tieneTransferenciaYRecepcion(g.etapas ?? ESTRUCTURA_ANTIGUA);
 
 /**
  * Los grupos de lead time de cada país. Un grupo tiene nombre, una breve
@@ -127,7 +148,12 @@ export class GruposLeadtimeService {
       .single();
     if (error) this.fallo(error, 'guardar el grupo');
     this.auditoria.registrarCambio(
-      { nombre: anterior.nombre, descripcion: anterior.descripcion, tipo: anterior.tipo },
+      {
+        nombre: anterior.nombre,
+        descripcion: anterior.descripcion,
+        tipo: anterior.tipo,
+        ...('etapas' in limpio ? { etapas: anterior.etapas } : {}),
+      },
       limpio,
     );
     return this.aGrupo(data as FilaGrupo);
@@ -152,6 +178,8 @@ export class GruposLeadtimeService {
   /**
    * El grupo de matrices que cruza el reporte ST: el pedido, si se pide; si
    * no, el primero que se creó en el país. `null` si el país no tiene ninguno.
+   * Tiene que llevar de una transferencia a una recepción: uno de venta –
+   * picking – despacho no tiene qué cruzar.
    */
   async grupoDeMatrices(pais: string, id?: string): Promise<GrupoLeadtime | null> {
     if (id) {
@@ -159,20 +187,22 @@ export class GruposLeadtimeService {
       if (grupo.tipo !== 'matriz' || grupo.pais !== pais) {
         throw new BadRequestException(`El grupo "${grupo.nombre}" no es de matrices de ${pais}.`);
       }
+      if (!sirveAlSt(grupo)) {
+        throw new BadRequestException(
+          `El grupo "${grupo.nombre}" no tiene transferencia y recepción: el reporte ST no tiene qué cruzar.`,
+        );
+      }
       return grupo;
     }
-    const deMatrices = (await this.leer(pais))
-      .filter((f) => f.tipo === 'matriz')
-      .sort((a, b) => a.creado_en.localeCompare(b.creado_en));
-    return deMatrices[0] ? this.aGrupo(deMatrices[0]) : null;
+    return (await this.gruposDeMatrices(pais))[0] ?? null;
   }
 
-  /** Los grupos de matrices del país, para elegir con cuál sale el reporte ST */
+  /** Los grupos de matrices del país con transferencia y recepción, para elegir con cuál sale el reporte ST */
   async gruposDeMatrices(pais: string) {
     return (await this.leer(pais))
-      .filter((f) => f.tipo === 'matriz')
-      .sort((a, b) => a.creado_en.localeCompare(b.creado_en))
-      .map((f) => this.aGrupo(f));
+      .map((f) => this.aGrupo(f))
+      .filter(sirveAlSt)
+      .sort((a, b) => (a.creadoEn ?? '').localeCompare(b.creadoEn ?? ''));
   }
 
   // ---------- El lead time de todo el grupo ----------
@@ -181,8 +211,9 @@ export class GruposLeadtimeService {
    * Cuándo se despacha lo vendido una fecha en cada tienda u OPL del grupo,
    * con la versión que toque ese día:
    * - **matriz**: la de un evento si, según ella, la recepción cae dentro de su
-   *   vigencia en la tienda (la vigencia de las matrices es de recepción); si
-   *   no, la base.
+   *   vigencia en la tienda (la vigencia de las matrices es de recepción; sin
+   *   etapa de recepción, de despacho); si no, la base. Cada tienda sale con la
+   *   fecha de cada etapa de su estructura (`porEtapa`).
    * - **malla**: la de un evento si la fecha de venta está dentro de su
    *   vigencia en la OPL; si no, la base.
    *
@@ -215,8 +246,8 @@ export class GruposLeadtimeService {
         const tienda = e.porCodigo.get(codigo);
         const v = e.vigencias.get(codigo);
         if (!tienda || !v) continue;
-        const f = fechasDeVenta(tienda, fecha);
-        if (f && dentroDe(f.recepcion, v))
+        const f = fechasDeVenta(tienda, fecha, tienda.etapas);
+        if (f && dentroDe(f.recepcion ?? f.despacho, v))
           return {
             codigo,
             nombre: tienda.tienda,
@@ -232,8 +263,8 @@ export class GruposLeadtimeService {
           nombre: null,
           error: `Solo está en un evento, y ese día no le toca: no hay matriz ${nombreBase(grupo.pais)} para ella.`,
         };
-      const f = fechasDeVenta(tienda, fecha);
-      if (!f) return { codigo, nombre: tienda.tienda, error: 'No tiene ningún día de transferencia con recepción.' };
+      const f = fechasDeVenta(tienda, fecha, tienda.etapas);
+      if (!f) return { codigo, nombre: tienda.tienda, error: sinFechas(tienda.etapas) };
       return {
         codigo,
         nombre: tienda.tienda,
@@ -299,13 +330,29 @@ export class GruposLeadtimeService {
     }
   }
 
-  /** Nombre, descripción y tipo limpios; el nombre no se repite en el país */
+  /**
+   * Nombre, descripción, tipo y estructura limpios; el nombre no se repite en
+   * el país. La estructura solo va si se mandó: al editar sin ella, se queda.
+   */
   private async comprobar(pais: string, dto: GrupoDto, id?: string) {
     const nombre = dto.nombre.trim();
     if (!nombre) throw new BadRequestException('Falta el nombre del grupo.');
     const otro = (await this.leer(pais)).find((f) => f.id !== id && f.nombre.toLowerCase() === nombre.toLowerCase());
     if (otro) throw new BadRequestException(`Ya hay un grupo "${otro.nombre}" en ${pais}.`);
-    return { nombre, descripcion: dto.descripcion?.trim() ?? '', tipo: dto.tipo };
+    const limpio = { nombre, descripcion: dto.descripcion?.trim() ?? '', tipo: dto.tipo };
+    if (dto.etapas === undefined) return limpio;
+    return { ...limpio, etapas: this.comprobarEtapas(dto.tipo, dto.etapas) };
+  }
+
+  /** La estructura de un grupo de matrices: `null` (la de siempre) o una que valga */
+  private comprobarEtapas(tipo: TipoGrupo, pedidas: string[] | null): TipoEtapa[] | null {
+    // "Recepción" o "recepcion": da igual
+    const etapas = (pedidas ?? []).map((e) => e.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''));
+    if (!etapas.length) return null;
+    if (tipo !== 'matriz') throw new BadRequestException('Las etapas son de los grupos de matrices.');
+    const errores = erroresDeEstructura(etapas);
+    if (errores.length) throw new BadRequestException(errores.join(' '));
+    return etapas as TipoEtapa[];
   }
 
   private async leer(pais: string): Promise<FilaGrupo[]> {
@@ -325,6 +372,7 @@ export class GruposLeadtimeService {
       nombre: f.nombre,
       descripcion: f.descripcion ?? '',
       tipo: f.tipo,
+      etapas: f.tipo === 'matriz' ? aEstructura(f.etapas) : null,
       creadoEn: f.creado_en,
     };
   }

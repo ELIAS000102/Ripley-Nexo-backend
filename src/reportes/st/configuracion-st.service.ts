@@ -78,7 +78,7 @@ export class ConfiguracionStService {
       configuracion.grupoLeadtimeId &&
       !(await this.gruposDeMatrices(pais)).some((g) => g.id === configuracion.grupoLeadtimeId)
     )
-      errores.push('El grupo de Lead time no es de este país o no es de matrices.');
+      errores.push('El grupo de Lead time no es de este país, no es de matrices o no tiene transferencia y recepción.');
     if (errores.length) throw new BadRequestException(errores.slice(0, 25).join(' '));
 
     // Con una actualización en curso, el reporte saldría de dos configuraciones distintas
@@ -143,7 +143,7 @@ export class ConfiguracionStService {
       if (g) grupoLeadtimeId = g.id;
       else
         errores.push(
-          `General: no hay ningún grupo de Lead time de matrices llamado "${leido.grupoLeadtime}" en ${pais}.`,
+          `General: no hay ningún grupo de Lead time de matrices (con transferencia y recepción) llamado "${leido.grupoLeadtime}" en ${pais}.`,
         );
     }
     const { configuracion, errores: deNormalizar } = normalizarConfiguracionSt({ ...leido.entrada, grupoLeadtimeId });

@@ -1,3 +1,5 @@
+import type { TipoEtapa } from '../matriz.etapas.js';
+
 /** Los días de la semana como los escribe la matriz, de lunes a domingo */
 export const DIAS = ['L', 'M', 'W', 'J', 'V', 'S', 'D'] as const;
 export type Dia = (typeof DIAS)[number];
@@ -31,6 +33,12 @@ export interface TiendaMalla {
   intermedio: (string | null)[];
   /** El día de recepción; admite "+N" (días que se suman a esa recepción) */
   recepcion: (string | null)[];
+  /**
+   * Con una estructura que no es de tres bloques (por ejemplo, picking,
+   * transferencia, recepción y despacho), todos sus bloques en orden. Con tres
+   * no viene: son los de arriba.
+   */
+  celdas?: (string | null)[][];
 }
 
 /** Un día de transferencia con la recepción que le toca */
@@ -59,6 +67,12 @@ export interface VentaMalla {
   diasHastaRecepcion: number;
   /** El lead time: días naturales desde la venta hasta el despacho */
   diasHastaDespacho: number;
+  /**
+   * Cada etapa que cuenta, con su día y los días desde la venta. Con una
+   * estructura sin transferencia o sin recepción, `transfiere` y `recepciona`
+   * son la primera y la última etapa: lo que vale es esto.
+   */
+  porEtapa: { etapa: TipoEtapa; dia: Dia; dias: number }[];
 }
 
 /** Una transferencia cuya etiqueta no está en la recepción: se ignora */
@@ -69,6 +83,8 @@ export interface TransferenciaIgnorada {
 
 /** Una tienda ya leída, con lo que se deduce de ella */
 export interface TiendaInterpretada extends TiendaMalla {
+  /** Las etapas con las que se interpretó: las de su versión o, si es de antes, las del grupo */
+  etapas: TipoEtapa[];
   pares: ParMalla[];
   ventas: VentaMalla[];
   ignoradas: TransferenciaIgnorada[];

@@ -152,14 +152,9 @@ export class LeadTimeController {
       throw new BadRequestException('La vigencia es de los eventos: la base vale siempre que no haya un evento.');
 
     const grupo = await this.grupos.obtener(id);
-    const servicio = this.servicio(grupo);
-    const cargada = await servicio.cargar(archivo.buffer, archivo.originalname, grupo, usuario, malla);
-    if (query.desde && query.hasta) {
-      const vigencias = cargada.codigos.map((codigo) => ({ codigo, desde: query.desde!, hasta: query.hasta! }));
-      await servicio.guardarVigencias(grupo, cargada.nombre, vigencias, usuario);
-      return { ...cargada, vigencia: { desde: query.desde, hasta: query.hasta } };
-    }
-    return cargada;
+    // La vigencia se valida antes de guardar: si choca con otro evento no se guarda nada
+    const vigencia = query.desde && query.hasta ? { desde: query.desde, hasta: query.hasta } : undefined;
+    return this.servicio(grupo).cargar(archivo.buffer, archivo.originalname, grupo, usuario, malla, vigencia);
   }
 
   /** GET /grupos-leadtime/:id/version[?tipo=evento&nombre=Cyber] → la versión vigente, con el lead time de cada día */

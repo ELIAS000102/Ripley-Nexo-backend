@@ -39,6 +39,17 @@ export class GrupoDto {
 
   @IsIn(['matriz', 'malla'], { message: 'tipo es "matriz" (por tienda) o "malla" (por OPL)' })
   tipo: TipoGrupo;
+
+  /**
+   * Solo matrices: sus etapas en orden, como ["picking", "transferencia",
+   * "recepcion"]. Sin mandarla, al editar se queda la que tenía; `null` o
+   * vacía es la de siempre (transferencia, otro, recepción).
+   */
+  @IsOptional()
+  @IsArray({ message: 'etapas es una lista, como ["picking", "transferencia", "recepcion"]' })
+  @ArrayMaxSize(6, { message: 'una matriz tiene como mucho 6 etapas' })
+  @IsString({ each: true })
+  etapas?: string[] | null;
 }
 
 /** PUT /grupos-leadtime/:id: el tipo solo cambia mientras el grupo está vacío */

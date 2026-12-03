@@ -228,6 +228,7 @@ describe('Leer el Excel', () => {
 describe('Guardar y leer la matriz', () => {
   function supabaseFalso(tiendasGuardadas: unknown[] = []) {
     const insertados: Array<{ tabla: string; datos: unknown }> = [];
+    const actualizados: Array<{ tabla: string; datos: unknown; id: string }> = [];
     const borrados: string[] = [];
     const cabecera = {
       id: 'm-1',
@@ -246,6 +247,14 @@ describe('Guardar y leer la matriz', () => {
       // Una promesa con los métodos del constructor de consultas: se puede encadenar y esperar
       const q = Promise.resolve(resultado()) as unknown as Record<string, unknown>;
       for (const m of ['select', 'eq', 'order', 'limit']) q[m] = () => q;
+      // Una sola página: la segunda llega vacía, como en PostgREST
+      q.range = (desde: number) => (desde === 0 ? q : Promise.resolve({ data: [], error: null }));
+      q.update = (datos: unknown) => ({
+        eq: async (_c: string, id: string) => {
+          actualizados.push({ tabla, datos, id });
+          return { error: null };
+        },
+      });
       q.maybeSingle = async () => resultado();
       q.single = async () => ({ data: { id: 'm-2', cargado_en: '2026-10-08T11:00:00Z' }, error: null });
       q.insert = (datos: unknown) => {
@@ -262,13 +271,13 @@ describe('Guardar y leer la matriz', () => {
     };
     const supabase = { admin: { from: vi.fn(consulta) } } as unknown as SupabaseService;
     const auditoria = { registrarCambio: vi.fn() } as unknown as ContextoPeticion;
-    return { servicio: new MatricesService(supabase, auditoria), insertados, borrados, auditoria };
+    return { servicio: new MatricesService(supabase, auditoria), insertados, actualizados, borrados, auditoria };
   }
   const USUARIO = { id: 'u-1', email: 'u@ripley.cl' };
   const GRUPO = { id: 'g-st', pais: 'CL' };
 
   it('una carga buena guarda la versión y sus tiendas, y queda en el historial de cambios', async () => {
-    const { servicio, insertados, auditoria } = supabaseFalso();
+    const { servicio, insertados, actualizados, auditoria } = supabaseFalso();
 
     const r = await servicio.cargar(
       await libroOriginal([filaExcel(MALL_CONCEPCION), filaExcel(ARICA)]),
@@ -280,8 +289,10 @@ describe('Guardar y leer la matriz', () => {
     expect(r).toMatchObject({ id: 'm-2', pais: 'CL', tiendas: 2 });
     expect(insertados[0]).toMatchObject({
       tabla: 'matrices',
-      datos: { grupo_id: 'g-st', pais: 'CL', tipo: 'regular', tiendas: 2, cargado_por: 'u@ripley.cl' },
+      datos: { grupo_id: 'g-st', pais: 'CL', tipo: 'cargando', tiendas: 2, cargado_por: 'u@ripley.cl' },
     });
+    // Nace a medias y pasa a ser la vigente cuando sus tiendas ya están guardadas
+    expect(actualizados).toEqual([{ tabla: 'matrices', datos: { tipo: 'regular' }, id: 'm-2' }]);
     expect(insertados[1].tabla).toBe('matriz_tiendas');
     expect((insertados[1].datos as unknown[])[1]).toMatchObject({
       version_id: 'm-2',

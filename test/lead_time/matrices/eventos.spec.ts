@@ -21,6 +21,18 @@ const tiendaDe = (mallaId: string, codigo: string) => ({
   recepcion: fila7([null, 'A', null, null, null, null, null]),
 });
 
+/** Un Excel con una tienda que transfiere el lunes y recepciona el martes */
+async function excelDe(codigo = '10002') {
+  const ExcelJS = (await import('exceljs')).default;
+  const wb = new ExcelJS.Workbook();
+  const hoja = wb.addWorksheet('Matriz');
+  const dias = 'LMWJVSD'.split('');
+  hoja.addRow(['Código', 'Tienda', 'Desfase', ...dias, ...dias, ...dias]);
+  const vacios = (n: number) => Array<string>(n).fill('');
+  hoja.addRow([codigo, 'Mall', 0, 'A', ...vacios(6), ...vacios(7), '', 'A', ...vacios(5)]);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 function montar() {
   const tablas: Record<string, Fila[]> = {
     matrices: [
@@ -133,6 +145,66 @@ describe('Las matrices de eventos', () => {
       nombre: 'cyber',
     });
     expect([r.nombre, tablas.matrices.filter((f) => f.nombre === 'Cyber').length]).toEqual(['Cyber', 2]);
+  });
+
+  it('una carga a medias (todavía sin sus tiendas) no se ve: sigue la anterior', async () => {
+    const { servicio, tablas } = montar();
+    tablas.matrices.push({
+      id: 'v2',
+      grupo_id: 'g1',
+      pais: 'CL',
+      tipo: 'cargando',
+      nombre: 'Valle',
+      archivo: 'nueva.xlsx',
+      tiendas: 1,
+      avisos: [],
+      cargado_por: 'u',
+      cargado_en: '2026-10-09T00:00:00Z',
+    });
+    const { malla } = await servicio.actual(G);
+    expect([malla?.id, malla?.tiendas.length]).toEqual(['v1', 2]);
+    expect((await servicio.historial(G)).map((h) => h.id)).toEqual(['v1']);
+  });
+
+  it('si no se pueden guardar las tiendas, la carga se quita y sigue la anterior', async () => {
+    const { tablas } = montar();
+    const supabase = supabaseEnMemoria(tablas);
+    const desde = supabase.admin.from.bind(supabase.admin);
+    (supabase.admin as { from: unknown }).from = (tabla: string) =>
+      tabla === 'matriz_tiendas'
+        ? { ...desde(tabla), insert: async () => ({ error: { code: 'XX000', message: 'caída' } }) }
+        : desde(tabla);
+    const servicio = new MatricesService(supabase, { registrarCambio: vi.fn() } as unknown as ContextoPeticion);
+
+    await expect(servicio.cargar(await excelDe(), 'nueva.xlsx', G, USUARIO)).rejects.toThrow(/detalle de la matriz/);
+    expect(tablas.matrices.map((f) => f.id)).toEqual(['v1', 'c1', 'n1']);
+    expect((await servicio.actual(G)).malla?.id).toBe('v1');
+  });
+
+  it('un evento cargado con una vigencia que se pisa con otro no se guarda', async () => {
+    const { servicio, tablas } = montar();
+    const vigencia = { desde: '2026-12-24', hasta: '2026-12-31' };
+    await expect(
+      servicio.cargar(await excelDe(), 'cyber.xlsx', G, USUARIO, { tipo: 'evento', nombre: 'Cyber' }, vigencia),
+    ).rejects.toThrow(/no se guardó: 10002: del 2026-12-24 al 2026-12-31 se pisa con el evento "Navidad"/);
+    expect([tablas.matrices.length, tablas.matriz_tiendas.length, tablas.matriz_vigencias.length]).toEqual([3, 5, 1]);
+  });
+
+  it('un evento cargado con vigencia la deja en todas sus tiendas', async () => {
+    const { servicio, tablas } = montar();
+    const r = await servicio.cargar(
+      await excelDe(),
+      'cyber.xlsx',
+      G,
+      USUARIO,
+      { tipo: 'evento', nombre: 'Cyber' },
+      { desde: '2026-11-03', hasta: '2026-11-05' },
+    );
+    expect(r).toMatchObject({ nombre: 'Cyber', vigencia: { desde: '2026-11-03', hasta: '2026-11-05' } });
+    expect(tablas.matriz_vigencias.filter((v) => v.evento === 'Cyber').map((v) => v.codigo)).toEqual(['10002']);
+    await expect(
+      servicio.cargar(await excelDe(), 'valle.xlsx', G, USUARIO, { tipo: 'regular' }, r.vigencia),
+    ).rejects.toThrow(/La vigencia es de los eventos/);
   });
 
   it('un evento no se puede llamar como la de valle, ni quedarse sin nombre', async () => {

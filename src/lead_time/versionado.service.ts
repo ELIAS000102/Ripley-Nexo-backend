@@ -3,6 +3,7 @@ import type { ContextoPeticion } from '../nucleo/contexto/contexto-peticion.serv
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import type { SupabaseService } from '../nucleo/supabase/supabase.service.js';
 import { falloSupabase } from '../nucleo/supabase/errores.js';
+import { leerTodo } from '../nucleo/supabase/leer-todo.js';
 
 /**
  * El nombre con el que se guarda la versión base (la regular). Hay una sola
@@ -17,11 +18,32 @@ export const nombreBase = (pais: string) => (pais === 'PE' ? 'Regular' : 'Valle'
 /** Los nombres que no puede llevar un evento: son los de la versión base */
 const NOMBRES_DE_LA_BASE = ['valle', 'regular'];
 
-/** El grupo al que pertenece todo lo que se carga: su id y su país */
+/**
+ * El tipo con el que nace una carga mientras se guarda su detalle. Quien lee
+ * la vigente filtra por 'regular' o 'evento', así que una carga a medias nunca
+ * se ve: solo pasa a su tipo cuando su detalle ya está entero.
+ */
+const TIPO_CARGANDO = 'cargando';
+
+/** 23514: la base todavía no acepta 'cargando' (su SQL es de antes) */
+const esRestriccion = (e: { code?: string; message?: string } | null) =>
+  Boolean(e) && (e!.code === '23514' || /check constraint/i.test(e!.message ?? ''));
+
+/**
+ * El grupo al que pertenece todo lo que se carga: su id, su país y, en las
+ * matrices, su estructura (sus etapas; `null` es la de siempre).
+ */
 export interface GrupoRef {
   id: string;
   pais: string;
+  etapas?: readonly string[] | null;
 }
+
+/**
+ * La estructura con la que se lee una versión: la que guardó al cargarse o,
+ * si es de antes de guardarla, la que tiene hoy su grupo. `null`: la de siempre.
+ */
+type Estructura = readonly string[] | null;
 
 /**
  * Qué versión: la base (regular), que es una sola, o la de un evento temporal
@@ -43,6 +65,8 @@ interface FilaCabecera {
   nombre: string | null;
   archivo: string | null;
   avisos: string[] | null;
+  /** Solo matrices, y solo las cargadas desde que se guarda */
+  etapas?: string[] | null;
   cargado_por: string | null;
   cargado_en: string;
   [conteo: string]: unknown;
@@ -73,9 +97,10 @@ interface DefinicionVersionado<Item extends { codigo: string }, Interpretado, P 
   unidad: string;
   aFila(item: Item): Record<string, unknown>;
   deFila(fila: Record<string, unknown>): Item;
-  leer(contenido: Buffer): Promise<Lectura<Item>>;
-  plantilla(items?: Item[]): Promise<Buffer>;
-  interpretar(item: Item): Interpretado;
+  /** La estructura solo la usan las matrices; las mallas la ignoran */
+  leer(contenido: Buffer, estructura: Estructura): Promise<Lectura<Item>>;
+  plantilla(items: Item[] | undefined, estructura: Estructura): Promise<Buffer>;
+  interpretar(item: Item, estructura: Estructura): Interpretado;
   /**
    * Cómo se encuentra un código pedido entre los de la versión. Por defecto,
    * tal cual; las mallas aceptan también la OPL sola si tiene un solo flujo.
@@ -91,6 +116,8 @@ export interface CabeceraVersion {
   nombre: string;
   archivo: string | null;
   avisos: string[];
+  /** Solo matrices con estructura: las etapas con las que se lee */
+  etapas?: string[];
   cargadoPor: string | null;
   cargadoEn: string;
 }
@@ -127,11 +154,11 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
 
   /** La plantilla vacía, o con la versión vigente dentro para corregirla */
   async plantilla(grupo: GrupoRef, conDatos = false, pedida: MallaElegida = { tipo: 'regular' }): Promise<Buffer> {
-    if (!conDatos) return this.def.plantilla();
+    if (!conDatos) return this.def.plantilla(undefined, grupo.etapas ?? null);
     const malla = await this.conNombreGuardado(grupo, pedida);
     const vigente = await this.vigente(grupo, malla);
     if (!vigente) throw new NotFoundException(`No hay ${this.llamada(malla, grupo.pais)} cargada en este grupo.`);
-    return this.def.plantilla(vigente.items);
+    return this.def.plantilla(vigente.items, this.estructuraDe(grupo, vigente.cabecera));
   }
 
   /**
@@ -139,6 +166,13 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
    *
    * Con un solo error no se guarda nada y se devuelven todos —hasta cincuenta—
    * con su fila, para corregirlos de una vez.
+   *
+   * Con `vigencia` (solo eventos), todos los códigos del archivo quedan con
+   * ella. Se valida **antes** de guardar: si se pisa con otro evento no se
+   * guarda nada, en vez de dejar la versión nueva con la vigencia vieja.
+   *
+   * La cabecera nace como 'cargando' y pasa a su tipo cuando su detalle está
+   * entero: quien lee la vigente mientras tanto sigue viendo la anterior.
    */
   async cargar(
     contenido: Buffer,
@@ -146,9 +180,14 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
     grupo: GrupoRef,
     usuario: UsuarioAutenticado,
     malla: MallaElegida = { tipo: 'regular' },
+    vigencia?: { desde: string; hasta: string },
   ) {
     const elegida = await this.conNombreGuardado(grupo, malla);
-    const lectura = await this.def.leer(contenido);
+    if (vigencia && elegida.tipo !== 'evento')
+      throw new BadRequestException('La vigencia es de los eventos: la base vale siempre que no haya un evento.');
+    // Se lee y se guarda con la estructura que tiene hoy el grupo
+    const estructura = grupo.etapas?.length ? [...grupo.etapas] : null;
+    const lectura = await this.def.leer(contenido, estructura);
     const { plural } = this.def;
 
     if (lectura.errores.length) {
@@ -158,31 +197,63 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       });
     }
 
+    const vigencias = vigencia
+      ? lectura.items.map((t) => ({ codigo: t.codigo, desde: vigencia.desde, hasta: vigencia.hasta }))
+      : null;
+    if (vigencias) {
+      const errores = await this.erroresDeVigencias(
+        grupo,
+        elegida,
+        vigencias,
+        new Set(lectura.items.map((t) => t.codigo)),
+      );
+      if (errores.length)
+        throw new BadRequestException(`La ${this.def.cosa} no se guardó: ${errores.slice(0, 30).join(' ')}`);
+    }
+
     const anterior = await this.cabecera(grupo, elegida);
 
-    const { data: creada, error } = await this.supabase.admin
-      .from(this.def.tabla)
-      .insert({
-        grupo_id: grupo.id,
-        pais: grupo.pais,
-        tipo: elegida.tipo,
-        nombre: nombreDe(elegida),
-        archivo: archivo.slice(0, 200),
-        [plural]: lectura.items.length,
-        avisos: lectura.avisos,
-        cargado_por: usuario.email ?? 'desconocido',
-        cargado_por_id: usuario.id,
-      })
-      .select('id, cargado_en')
-      .single();
+    const cabecera = {
+      grupo_id: grupo.id,
+      pais: grupo.pais,
+      tipo: TIPO_CARGANDO,
+      nombre: nombreDe(elegida),
+      archivo: archivo.slice(0, 200),
+      [plural]: lectura.items.length,
+      avisos: lectura.avisos,
+      // Sin estructura no se manda: así carga igual una base sin esa columna
+      ...(estructura ? { etapas: estructura } : {}),
+      cargado_por: usuario.email ?? 'desconocido',
+      cargado_por_id: usuario.id,
+    };
+    const insertar = (fila: Record<string, unknown>) =>
+      this.supabase.admin.from(this.def.tabla).insert(fila).select('id, cargado_en').single();
+    let { data: creada, error } = await insertar(cabecera);
+    let aMedias = true;
+    if (esRestriccion(error)) {
+      // La base aún no acepta 'cargando' (falta correr su SQL): se guarda como antes
+      this.logger.warn(`${this.def.tabla} no acepta el tipo '${TIPO_CARGANDO}': ejecuta 05-lead-time.sql`);
+      ({ data: creada, error } = await insertar({ ...cabecera, tipo: elegida.tipo }));
+      aMedias = false;
+    }
     if (error) this.fallo(error, `guardar la ${this.def.cosa}`);
 
     const filas = lectura.items.map((t) => ({ version_id: creada!.id, ...this.def.aFila(t) }));
     const { error: errorDetalle } = await this.supabase.admin.from(this.def.tablaDetalle).insert(filas);
     if (errorDetalle) {
-      // Sin su detalle la versión no sirve: se quita para que no quede como vigente
-      await this.supabase.admin.from(this.def.tabla).delete().eq('id', creada!.id);
+      await this.quitarCarga(creada!.id);
       this.fallo(errorDetalle, `guardar el detalle de la ${this.def.cosa}`);
+    }
+    if (aMedias) {
+      // El detalle ya está entero: recién ahora pasa a ser la vigente
+      const { error: errorTipo } = await this.supabase.admin
+        .from(this.def.tabla)
+        .update({ tipo: elegida.tipo })
+        .eq('id', creada!.id);
+      if (errorTipo) {
+        await this.quitarCarga(creada!.id);
+        this.fallo(errorTipo, `guardar la ${this.def.cosa}`);
+      }
     }
 
     const nombre = this.nombreParaVer(elegida, grupo.pais);
@@ -209,7 +280,7 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       `${this.def.cosa} "${nombre}" del grupo ${grupo.id} cargada por ${usuario.email}: ${filas.length} ${plural}`,
     );
 
-    return {
+    const cargada = {
       id: creada!.id,
       pais: grupo.pais,
       tipo: elegida.tipo,
@@ -218,7 +289,21 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       codigos: lectura.items.map((t) => t.codigo),
       cargadoEn: creada!.cargado_en,
       avisos: lectura.avisos,
+      // Solo si el grupo tiene estructura (undefined no sale en la respuesta)
+      etapas: estructura ?? undefined,
     };
+    if (!vigencias) return cargada;
+    await this.guardarVigencias(grupo, nombre, vigencias, usuario);
+    return { ...cargada, vigencia: { desde: vigencia!.desde, hasta: vigencia!.hasta } };
+  }
+
+  /**
+   * Quita una carga que no llegó a estar entera (su detalle se va con ella).
+   * Si ni eso se puede, queda como 'cargando': nunca se ve como vigente.
+   */
+  private async quitarCarga(id: string) {
+    const { error } = await this.supabase.admin.from(this.def.tabla).delete().eq('id', id);
+    if (error) this.logger.warn(`No se pudo quitar la carga a medias ${id}: ${error.message}`);
   }
 
   /**
@@ -237,17 +322,18 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
 
     const vigencias =
       malla.tipo === 'evento' ? await this.leerVigencias(grupo, nombreDe(malla)) : new Map<string, VigenciaTienda>();
+    const estructura = this.estructuraDe(grupo, vigente.cabecera);
     const items = vigente.items.map((t) => ({
-      ...this.def.interpretar(t),
+      ...this.def.interpretar(t, estructura),
       ...(malla.tipo === 'evento' ? { vigencia: vigencias.get(t.codigo) ?? null } : {}),
     }));
     return {
-      malla: { ...this.datosDeCabecera(vigente.cabecera), [this.def.plural]: items } as CabeceraVersion &
+      malla: { ...this.datosDeCabecera(vigente.cabecera, grupo), [this.def.plural]: items } as CabeceraVersion &
         Record<P, typeof items>,
     };
   }
 
-  /** Un código de la versión vigente, o un 404 que dice por qué no está */
+  /** Un código de la versión vigente (con la estructura de esa versión), o un 404 que dice por qué no está */
   protected async itemVigente(grupo: GrupoRef, codigo: string, pedida: MallaElegida) {
     const malla = await this.conNombreGuardado(grupo, pedida);
     const vigente = await this.vigente(grupo, malla);
@@ -257,7 +343,12 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       : vigente.items.find((t) => t.codigo === codigo.trim());
     if (!item)
       throw new NotFoundException(`La ${this.def.unidad} ${codigo} no está en ${this.llamada(malla, grupo.pais)}.`);
-    return { item, malla, nombre: this.nombreParaVer(malla, grupo.pais) };
+    return {
+      item,
+      malla,
+      nombre: this.nombreParaVer(malla, grupo.pais),
+      estructura: this.estructuraDe(grupo, vigente.cabecera),
+    };
   }
 
   /** Las cargas de una versión, la más reciente primero */
@@ -272,13 +363,13 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       .order('cargado_en', { ascending: false })
       .limit(20);
     if (error) this.fallo(error, 'leer el historial');
-    return (data as unknown as FilaCabecera[]).map((f) => this.datosDeCabecera(f));
+    return (data as unknown as FilaCabecera[]).map((f) => this.datosDeCabecera(f, grupo));
   }
 
   /** La última carga de la base, sin su detalle; `null` si no hay */
   async cabeceraBase(grupo: GrupoRef) {
     const f = await this.cabecera(grupo, { tipo: 'regular' });
-    return f ? this.datosDeCabecera(f) : null;
+    return f ? this.datosDeCabecera(f, grupo) : null;
   }
 
   // ---------- Eventos ----------
@@ -303,7 +394,7 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       .map((f) => {
         const suyas = vigencias.filter((v) => v.evento === f.nombre);
         return {
-          ...this.datosDeCabecera(f),
+          ...this.datosDeCabecera(f, grupo),
           conVigencia: suyas.length,
           desde: suyas.map((v) => v.desde).sort()[0] ?? null,
           hasta:
@@ -338,25 +429,8 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
         `No hay ${this.llamada(elegida, grupo.pais)} cargada: cárgala antes de darle vigencia.`,
       );
 
-    const unidad = this.def.unidad;
-    const enMalla = new Set(vigente.items.map((t) => t.codigo));
-    const otras = (await this.todasLasVigencias(grupo)).filter((v) => v.evento !== nombre);
-    const errores: string[] = [];
-    const vistas = new Set<string>();
     const limpias = lista.map((v) => ({ codigo: v.codigo.trim(), desde: v.desde, hasta: v.hasta }));
-    for (const v of limpias) {
-      if (vistas.has(v.codigo)) errores.push(`La ${unidad} ${v.codigo} está dos veces.`);
-      vistas.add(v.codigo);
-      if (!enMalla.has(v.codigo))
-        errores.push(`La ${unidad} ${v.codigo} no está en ${this.llamada(elegida, grupo.pais)}.`);
-      if (v.desde > v.hasta)
-        errores.push(`${v.codigo}: la vigencia empieza el ${v.desde}, después de acabar el ${v.hasta}.`);
-      const pisa = otras.find((o) => o.codigo === v.codigo && o.desde <= v.hasta && v.desde <= o.hasta);
-      if (pisa)
-        errores.push(
-          `${v.codigo}: del ${v.desde} al ${v.hasta} se pisa con el evento "${pisa.evento}" (${pisa.desde} al ${pisa.hasta}).`,
-        );
-    }
+    const errores = await this.erroresDeVigencias(grupo, elegida, limpias, new Set(vigente.items.map((t) => t.codigo)));
     if (errores.length) throw new BadRequestException(errores.slice(0, 30).join(' '));
 
     const tabla = this.def.tablaVigencias;
@@ -397,6 +471,37 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
     return { evento: nombre, [this.def.plural]: limpias.length };
   }
 
+  /**
+   * Qué falla en la vigencia de un evento: un código repetido o que no está en
+   * su versión (`enMalla`), un rango al revés o uno que se pisa con otro evento.
+   */
+  private async erroresDeVigencias(
+    grupo: GrupoRef,
+    elegida: MallaElegida,
+    lista: VigenciaTienda[],
+    enMalla: Set<string>,
+  ): Promise<string[]> {
+    const unidad = this.def.unidad;
+    const nombre = nombreDe(elegida);
+    const otras = (await this.todasLasVigencias(grupo)).filter((v) => v.evento !== nombre);
+    const errores: string[] = [];
+    const vistas = new Set<string>();
+    for (const v of lista) {
+      if (vistas.has(v.codigo)) errores.push(`La ${unidad} ${v.codigo} está dos veces.`);
+      vistas.add(v.codigo);
+      if (!enMalla.has(v.codigo))
+        errores.push(`La ${unidad} ${v.codigo} no está en ${this.llamada(elegida, grupo.pais)}.`);
+      if (v.desde > v.hasta)
+        errores.push(`${v.codigo}: la vigencia empieza el ${v.desde}, después de acabar el ${v.hasta}.`);
+      const pisa = otras.find((o) => o.codigo === v.codigo && o.desde <= v.hasta && v.desde <= o.hasta);
+      if (pisa)
+        errores.push(
+          `${v.codigo}: del ${v.desde} al ${v.hasta} se pisa con el evento "${pisa.evento}" (${pisa.desde} al ${pisa.hasta}).`,
+        );
+    }
+    return errores;
+  }
+
   /** Retira un evento: sus cargas, su detalle y su vigencia */
   async retirarEvento(grupo: GrupoRef, evento: string) {
     const elegida = await this.conNombreGuardado(grupo, { tipo: 'evento', nombre: evento });
@@ -425,9 +530,10 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
   async baseVigente(grupo: GrupoRef) {
     const vigente = await this.vigente(grupo, { tipo: 'regular' });
     if (!vigente) return null;
+    const estructura = this.estructuraDe(grupo, vigente.cabecera);
     return {
-      cabecera: this.datosDeCabecera(vigente.cabecera),
-      porCodigo: new Map(vigente.items.map((t) => [t.codigo, this.def.interpretar(t)])),
+      cabecera: this.datosDeCabecera(vigente.cabecera, grupo),
+      porCodigo: new Map(vigente.items.map((t) => [t.codigo, this.def.interpretar(t, estructura)])),
     };
   }
 
@@ -445,10 +551,11 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       eventos.map(async (e) => {
         const nombre = e.nombre ?? '';
         const vigente = await this.vigente(grupo, { tipo: 'evento', nombre });
+        const estructura = vigente ? this.estructuraDe(grupo, vigente.cabecera) : null;
         return {
           nombre,
           cargadoEn: e.cargadoEn,
-          porCodigo: new Map((vigente?.items ?? []).map((t) => [t.codigo, this.def.interpretar(t)])),
+          porCodigo: new Map((vigente?.items ?? []).map((t) => [t.codigo, this.def.interpretar(t, estructura)])),
           vigencias: await this.leerVigencias(grupo, nombre),
         };
       }),
@@ -483,8 +590,18 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
     return { tipo: 'evento', nombre: existente ?? nombre };
   }
 
+  /**
+   * Todas las columnas: las de una base de antes no traen `etapas`, y pedirla
+   * por nombre fallaría hasta correr su SQL.
+   */
   private camposCabecera() {
-    return `id, pais, tipo, nombre, archivo, ${this.def.plural}, avisos, cargado_por, cargado_en`;
+    return '*';
+  }
+
+  /** La estructura de una versión: la suya si la guardó; si es de antes, la del grupo */
+  protected estructuraDe(grupo: GrupoRef, cabecera: FilaCabecera): Estructura {
+    if (cabecera.etapas?.length) return cabecera.etapas;
+    return grupo.etapas?.length ? grupo.etapas : null;
   }
 
   private async cabecera(grupo: GrupoRef, malla: MallaElegida): Promise<FilaCabecera | null> {
@@ -508,38 +625,51 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
     const cabecera = await this.cabecera(grupo, malla);
     if (!cabecera) return null;
 
-    const { data, error } = await this.supabase.admin
-      .from(this.def.tablaDetalle)
-      .select(this.def.camposDetalle)
-      .eq('version_id', cabecera.id)
-      .order('codigo', { ascending: true });
+    // Entero: una versión puede pasar de las 1000 filas que da PostgREST por consulta
+    const { data, error } = await leerTodo<Record<string, unknown>>(
+      (desde, hasta) =>
+        this.supabase.admin
+          .from(this.def.tablaDetalle)
+          .select(this.def.camposDetalle)
+          .eq('version_id', cabecera.id)
+          .order('codigo', { ascending: true })
+          .range(desde, hasta) as unknown as PromiseLike<{
+          data: Record<string, unknown>[] | null;
+          error: { code?: string; message?: string } | null;
+        }>,
+    );
     if (error) this.fallo(error, `leer el detalle de la ${this.def.cosa}`);
-    return { cabecera, items: (data as unknown as Record<string, unknown>[]).map((f) => this.def.deFila(f)) };
+    return { cabecera, items: data.map((f) => this.def.deFila(f)) };
   }
 
   private async leerVigencias(grupo: GrupoRef, evento: string): Promise<Map<string, VigenciaTienda>> {
-    const { data, error } = await this.supabase.admin
-      .from(this.def.tablaVigencias)
-      .select('codigo, desde, hasta')
-      .eq('grupo_id', grupo.id)
-      .eq('evento', evento)
-      .order('codigo', { ascending: true });
+    const { data, error } = await leerTodo<VigenciaTienda>((desde, hasta) =>
+      this.supabase.admin
+        .from(this.def.tablaVigencias)
+        .select('codigo, desde, hasta')
+        .eq('grupo_id', grupo.id)
+        .eq('evento', evento)
+        .order('codigo', { ascending: true })
+        .range(desde, hasta),
+    );
     if (error) this.fallo(error, 'leer la vigencia del evento');
     return new Map(
-      ((data ?? []) as VigenciaTienda[]).map((v) => [
-        v.codigo,
-        { codigo: v.codigo, desde: v.desde.slice(0, 10), hasta: v.hasta.slice(0, 10) },
-      ]),
+      data.map((v) => [v.codigo, { codigo: v.codigo, desde: v.desde.slice(0, 10), hasta: v.hasta.slice(0, 10) }]),
     );
   }
 
   private async todasLasVigencias(grupo: GrupoRef): Promise<Array<VigenciaTienda & { evento: string }>> {
-    const { data, error } = await this.supabase.admin
-      .from(this.def.tablaVigencias)
-      .select('evento, codigo, desde, hasta')
-      .eq('grupo_id', grupo.id);
+    const { data, error } = await leerTodo<VigenciaTienda & { evento: string }>((desde, hasta) =>
+      this.supabase.admin
+        .from(this.def.tablaVigencias)
+        .select('evento, codigo, desde, hasta')
+        .eq('grupo_id', grupo.id)
+        .order('evento', { ascending: true })
+        .order('codigo', { ascending: true })
+        .range(desde, hasta),
+    );
     if (error) this.fallo(error, 'leer la vigencia de los eventos');
-    return ((data ?? []) as Array<VigenciaTienda & { evento: string }>).map((v) => ({
+    return data.map((v) => ({
       ...v,
       desde: v.desde.slice(0, 10),
       hasta: v.hasta.slice(0, 10),
@@ -551,7 +681,8 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
     return m.tipo === 'regular' ? nombreBase(pais) : m.nombre;
   }
 
-  protected datosDeCabecera(f: FilaCabecera): CabeceraVersion & Record<P, number> {
+  protected datosDeCabecera(f: FilaCabecera, grupo: GrupoRef): CabeceraVersion & Record<P, number> {
+    const estructura = this.estructuraDe(grupo, f);
     return {
       id: f.id,
       pais: f.pais,
@@ -560,6 +691,7 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
       archivo: f.archivo,
       [this.def.plural]: f[this.def.plural] as number,
       avisos: f.avisos ?? [],
+      ...(estructura ? { etapas: [...estructura] } : {}),
       cargadoPor: f.cargado_por,
       cargadoEn: f.cargado_en,
     } as CabeceraVersion & Record<P, number>;
