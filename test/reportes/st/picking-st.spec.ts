@@ -65,7 +65,7 @@ function reporte(): ReporteSt {
   } as unknown as ReporteSt;
 }
 
-function montar(o: { enCurso?: boolean; falla?: string } = {}) {
+function montar(o: { enCurso?: boolean; falla?: string; negativo?: string } = {}) {
   const guardado: { r: ReporteSt | null } = { r: null };
   const ids = new Map([
     [firmaPicking('10046', 'RT', 'Tobalaba'), { ids: { scheduleId: 'sch-46' } }],
@@ -92,14 +92,44 @@ function montar(o: { enCurso?: boolean; falla?: string } = {}) {
       semillas: new Map(),
     }),
   } as unknown as ConfiguracionStService;
-  const cambiarDia = vi.fn(async (scheduleId: string, fecha: string, c: { assigned?: number; active?: boolean }) => {
-    if (o.falla === scheduleId) throw new Error('Ripley no respondió');
-    const antes = { day: `${fecha}T03:00:00.000Z`, assigned: 135, occupied: 40, active: false };
-    const despues = { ...antes, assigned: c.assigned ?? antes.assigned, active: c.active ?? antes.active };
-    return { antes, despues, respuesta: {} };
+  // Un Ripley de mentira que recuerda cada día: arranca cerrado, con 40 utilizado (o en negativo)
+  const ripley = new Map<string, { day: string; assigned: number; occupied: number; active: boolean }>();
+  const dia = (scheduleId: string, fecha: string) => {
+    const k = `${scheduleId}|${fecha}`;
+    if (!ripley.has(k))
+      ripley.set(k, {
+        day: `${fecha}T03:00:00.000Z`,
+        assigned: o.negativo === scheduleId ? 30 : 135,
+        occupied: 40,
+        active: false,
+      });
+    return ripley.get(k)!;
+  };
+  const cambiarDia = vi.fn(
+    async (
+      scheduleId: string,
+      fecha: string,
+      c: { assigned?: number; active?: boolean },
+      _pais: string,
+      op: { sinNegativo?: boolean } = {},
+    ) => {
+      if (o.falla === scheduleId) throw new Error('Ripley no respondió');
+      const antes = { ...dia(scheduleId, fecha) };
+      const despues = { ...antes, assigned: c.assigned ?? antes.assigned, active: c.active ?? antes.active };
+      if (op.sinNegativo && despues.active && !antes.active && despues.assigned < antes.occupied)
+        throw new Error('El día está en negativo');
+      // Como Ripley: un día en negativo no se enciende aunque responda bien
+      const enciende = despues.active && despues.assigned < despues.occupied && !antes.active;
+      ripley.set(`${scheduleId}|${fecha}`, { ...despues, active: enciende ? false : despues.active });
+      return { antes, despues, respuesta: {} };
+    },
+  );
+  const obtener = vi.fn(async (scheduleId: string, desde: string) => {
+    const fecha = desde.split('-').reverse().join('-');
+    return { capacityByDayArray: [dia(scheduleId, fecha)] };
   });
   const contexto = { registrarCambio: vi.fn() } as unknown as ContextoPeticion;
-  const s = new PickingStService(configuracion, datos, { cambiarDia } as unknown as PickingService, contexto);
+  const s = new PickingStService(configuracion, datos, { cambiarDia, obtener } as unknown as PickingService, contexto);
   return { s, cambiarDia, datos, guardado, contexto };
 }
 
@@ -112,7 +142,9 @@ describe('Reporte ST: cambiar días de los pickings', () => {
       'ana@ripley.cl',
     );
 
-    expect(cambiarDia).toHaveBeenCalledWith('sch-46', FECHAS[1], { assigned: 200, active: undefined }, 'CL');
+    expect(cambiarDia).toHaveBeenCalledWith('sch-46', FECHAS[1], { assigned: 200, active: undefined }, 'CL', {
+      sinNegativo: true,
+    });
     expect(r).toMatchObject({ cambiados: 1, fallidos: 0 });
     expect(r.resultados[0].dia).toMatchObject({ fecha: FECHAS[1], asignado: 200, utilizado: 40, activa: false });
     const g = guardado.r!.picking!.pickingRt.grupos[0];
@@ -138,6 +170,41 @@ describe('Reporte ST: cambiar días de los pickings', () => {
     expect(r.resultados[2].error).toMatch(/actualiza RT y DT/);
     // La que se activó ya suma en el total de la fecha
     expect(guardado.r!.picking!.pickingRt.totales[1]).toMatchObject({ asignado: 135, utilizado: 40, abiertas: 1 });
+  });
+
+  it('un día en negativo no se activa solo: sale con su error y no toca el reporte', async () => {
+    const { s, datos } = montar({ negativo: 'sch-46' });
+    const r = await s.editar('CL', {
+      tabla: 'pickingRt',
+      cambios: [{ codigo: '10046', fecha: FECHAS[1], activa: true }],
+    });
+    expect(r).toMatchObject({ cambiados: 0, fallidos: 1 });
+    expect(r.resultados[0].error).toMatch(/negativo/);
+    expect(datos.guardarReporte).not.toHaveBeenCalled();
+  });
+
+  it('con un asignado nuevo, primero lo guarda y después lo enciende (como a mano)', async () => {
+    const { s, cambiarDia } = montar({ negativo: 'sch-46' });
+    const r = await s.editar('CL', {
+      tabla: 'pickingRt',
+      cambios: [{ codigo: '10046', fecha: FECHAS[1], asignado: 40, activa: true }],
+    });
+    expect(cambiarDia.mock.calls.map((c) => c[2])).toEqual([{ assigned: 40 }, { active: true }]);
+    expect(r.resultados[0]).toMatchObject({ ok: true, dia: { asignado: 40, activa: true, disponible: 0 } });
+  });
+
+  it('si Ripley responde bien pero el día no cambió, lo dice', async () => {
+    const { s, cambiarDia } = montar({ negativo: 'sch-46' });
+    // Se salta la comprobación previa: Ripley "acepta" y no lo enciende
+    cambiarDia.mockImplementationOnce(async (_id: string, fecha: string) => {
+      const d = { day: `${fecha}T03:00:00.000Z`, assigned: 30, occupied: 40, active: false };
+      return { antes: d, despues: { ...d, active: true }, respuesta: {} };
+    });
+    const r = await s.editar('CL', {
+      tabla: 'pickingRt',
+      cambios: [{ codigo: '10046', fecha: FECHAS[1], activa: true }],
+    });
+    expect(r.resultados[0].error).toMatch(/sigue desactivado \(está en negativo: 40 utilizado y 30 asignado\)/);
   });
 
   it('no cambia nada mientras alguien actualiza el reporte', async () => {
@@ -230,5 +297,22 @@ describe('PickingService.cambiarDia: lo que no se cambia se queda como está en 
     const payload = put.mock.calls[0][2] as { capacities: unknown[] };
     expect(payload.capacities).toEqual([{ day: '2026-12-03T03:00:00.000Z', occupied: 12, assigned: 90, active: true }]);
     expect(r.despues).toMatchObject({ assigned: 90, active: true });
+  });
+
+  it('con sinNegativo no manda un día que se encendería en negativo', async () => {
+    const catalogos = {
+      capacidadesDePicking: vi.fn().mockResolvedValue({
+        warehouse: 'w1',
+        services: ['s-rt'],
+        capacityByDayArray: [{ day: '2026-12-03T03:00:00.000Z', assigned: 10, occupied: 12, active: false }],
+      }),
+    } as unknown as CatalogosRipleyService;
+    const put = vi.fn();
+    const ripley = { put, endpoint: () => '/capacities/picking' } as unknown as RipleyHttpService;
+    const s = new PickingReal(catalogos, ripley, { registrarCambio: vi.fn() } as unknown as ContextoPeticion);
+    await expect(s.cambiarDia('sch-46', '2026-12-03', { active: true }, 'CL', { sinNegativo: true })).rejects.toThrow(
+      /negativo \(12 utilizado y 10 asignado\).*sube el asignado a 12/,
+    );
+    expect(put).not.toHaveBeenCalled();
   });
 });

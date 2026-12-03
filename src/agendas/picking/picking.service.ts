@@ -1,4 +1,4 @@
-import { BadGatewayException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import { CatalogosRipleyService } from '../../ripley/catalogos.service.js';
 import { RipleyHttpService } from '../../ripley/ripley-http.service.js';
@@ -124,6 +124,7 @@ export class PickingService {
     day: string,
     cambio: { assigned?: number; active?: boolean },
     pais = 'PE',
+    opciones: { sinNegativo?: boolean } = {},
   ): Promise<{ antes: CapacityByDay; despues: CapacityByDay; respuesta: unknown }> {
     // 1. Estado actual: day exacto, occupied, warehouse y servicio
     const actual = await this.obtener(scheduleId, isoToRipleyDate(day), pais);
@@ -141,12 +142,19 @@ export class PickingService {
       throw new NotFoundException(`No se encontró el día ${soloFecha(day)} en la agenda ${scheduleId}`);
     }
 
+    // Lo que se manda: solo assigned y active provienen del usuario
+    const assigned = cambio.assigned ?? Number(diaActual.assigned ?? 0);
+    const active = cambio.active ?? !!diaActual.active;
+    // Ripley no enciende un día en negativo (más utilizado que asignado): se dice antes de mandarlo
+    const ocupado = Number(diaActual.occupied ?? 0);
+    if (opciones.sinNegativo && active && !diaActual.active && assigned < ocupado)
+      throw new BadRequestException(
+        `El día está en negativo (${ocupado} utilizado y ${assigned} asignado) y así Ripley no lo activa: sube el asignado a ${ocupado} o más.`,
+      );
+
     // 2-4. Configuración resuelta desde los catálogos
     const schedule = await this.resolverConfig(scheduleId, actual, pais);
 
-    // 5. Payload final: solo assigned y active provienen del usuario
-    const assigned = cambio.assigned ?? Number(diaActual.assigned ?? 0);
-    const active = cambio.active ?? !!diaActual.active;
     const payload = {
       capacities: [
         {

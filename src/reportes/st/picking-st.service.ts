@@ -1,5 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import { PickingService } from '../../agendas/picking/picking.service.js';
+import { soloFecha } from '../../nucleo/fechas.js';
+import type { CapacityByDay } from '../../ripley/interfaces/ripley.interface.js';
+import { isoToRipleyDate } from '../../ripley/utils/date.util.js';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import { enParalelo } from '../../nucleo/lotes.util.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
@@ -114,13 +117,7 @@ export class PickingStService {
           error: `Todavía no se conoce la agenda de picking ${servicio} de ${c.codigo}: actualiza RT y DT y vuelve a intentarlo.`,
         };
       try {
-        const { despues } = await this.pickings.cambiarDia(
-          ids.scheduleId,
-          c.fecha,
-          { assigned: c.asignado, active: c.activa },
-          pais,
-        );
-        return { ...base, ok: true, dia: porFecha([despues]).get(c.fecha) };
+        return { ...base, ok: true, dia: await this.aplicar(ids.scheduleId, c, pais) };
       } catch (e) {
         this.logger.warn(`Picking ${servicio} de ${c.codigo} el ${c.fecha}: ${(e as Error).message}`);
         return { ...base, ok: false, error: (e as Error).message };
@@ -141,6 +138,44 @@ export class PickingStService {
       resultados,
       generado,
     };
+  }
+
+  /**
+   * Cambia un día en Ripley y lo vuelve a leer para devolver cómo quedó.
+   *
+   * Ripley no enciende un día en negativo (más utilizado que asignado): para
+   * activarlo con un asignado nuevo, primero se guarda el asignado y después
+   * se enciende, en dos pasos, que es lo que funciona a mano. Sin asignado
+   * nuevo, un día en negativo no se manda: sale con su error.
+   *
+   * Que Ripley responda bien no basta: si el día no quedó como se pidió (no
+   * se encendió, por ejemplo), sale con error.
+   */
+  private async aplicar(scheduleId: string, c: CambioPickingSt, pais: string): Promise<DiaSt> {
+    let ultimo: CapacityByDay;
+    if (c.activa === true && c.asignado !== undefined) {
+      await this.pickings.cambiarDia(scheduleId, c.fecha, { assigned: c.asignado }, pais);
+      ultimo = (await this.pickings.cambiarDia(scheduleId, c.fecha, { active: true }, pais, { sinNegativo: true }))
+        .despues;
+    } else {
+      ultimo = (
+        await this.pickings.cambiarDia(scheduleId, c.fecha, { assigned: c.asignado, active: c.activa }, pais, {
+          sinNegativo: true,
+        })
+      ).despues;
+    }
+    // Cómo quedó de verdad
+    const leidos = (await this.pickings.obtener(scheduleId, isoToRipleyDate(c.fecha), pais))?.capacityByDayArray ?? [];
+    const quedo = leidos.find((d) => soloFecha(d.day) === c.fecha) ?? ultimo;
+    const dia = porFecha([quedo]).get(c.fecha)!;
+    if (c.activa !== undefined && dia.activa !== c.activa)
+      throw new Error(
+        `Ripley respondió bien, pero el día sigue ${dia.activa ? 'activo' : 'desactivado'}` +
+          (dia.disponible < 0 ? ` (está en negativo: ${dia.utilizado} utilizado y ${dia.asignado} asignado).` : '.'),
+      );
+    if (c.asignado !== undefined && dia.asignado !== c.asignado)
+      throw new Error(`Ripley respondió bien, pero el asignado quedó en ${dia.asignado} y no en ${c.asignado}.`);
+    return dia;
   }
 
   /**
