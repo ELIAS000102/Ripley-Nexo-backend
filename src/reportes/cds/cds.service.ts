@@ -3,6 +3,7 @@ import { CatalogosRipleyService } from '../../ripley/catalogos.service.js';
 import { isoToRipleyDate } from '../../ripley/utils/date.util.js';
 import { hoyEnPais, soloFecha, ventanaFechas } from '../../nucleo/fechas.js';
 import { ConfiguracionCdsService } from './configuracion-cds.service.js';
+import type { CapacityByDay } from '../../ripley/interfaces/ripley.interface.js';
 import { Cd, FalloReporte, RegistroReporte, ReporteCds, ScheduleRow } from './interfaces/reporte-cds.interface.js';
 import { RipleyApiError } from '../../ripley/ripley.errors.js';
 import { enLotes } from '../../nucleo/lotes.util.js';
@@ -14,6 +15,17 @@ interface Tarea {
   jornada: string;
   agendaActiva: boolean;
   agendaNombre: string;
+}
+
+/**
+ * Para seguir un reporte que se arma en segundo plano (la actualización):
+ * cuántas agendas hay por CD y cada una que termina.
+ */
+export interface SeguimientoCds {
+  /** Ya se saben las agendas a consultar: cuántas por CD */
+  agendas?: (porCd: { cd: Cd; total: number }[]) => Promise<void>;
+  /** Terminó una agenda. Si devuelve false (la cancelaron), las que faltan no se piden */
+  agenda?: (a: { cd: string; ok: boolean }) => Promise<boolean>;
 }
 
 /**
@@ -41,7 +53,7 @@ export class CdsService {
 
   // ---------- Reporte ----------
 
-  async reporte(pais = 'PE', dias = 5, desdeParam?: string): Promise<ReporteCds> {
+  async reporte(pais = 'PE', dias = 5, desdeParam?: string, seguir?: SeguimientoCds): Promise<ReporteCds> {
     // La fecha mínima es hoy en la zona del país, no la del servidor
     const hoy = hoyEnPais(pais);
     const desde = desdeParam && desdeParam > hoy ? desdeParam : hoy;
@@ -124,35 +136,18 @@ export class CdsService {
     }
 
     this.logger.log(`${tareas.length} agenda(s) a consultar`);
+    await seguir?.agendas?.(cds.map((cd) => ({ cd, total: tareas.filter((t) => t.cd.code === cd.code).length })));
+    let parar = false;
 
     // 4. Capacidades: una llamada por agenda cubre todos los días del rango
     const desdeRipley = isoToRipleyDate(desde);
 
     const resultados = await enLotes(tareas, this.CONCURRENCIA, async (t) => {
-      try {
-        const data = await this.catalogos.capacidadesDePicking(t.scheduleId, pais, desdeRipley);
-        return {
-          tarea: t,
-          dias: data?.capacityByDayArray ?? [],
-          vacia: false,
-          error: null,
-        };
-      } catch (e) {
-        // Un 404 significa que la agenda existe pero no tiene capacidades:
-        // se omite del reporte sin contarla como fallo.
-        if (e instanceof RipleyApiError && e.esNoEncontrado) {
-          this.logger.log(`Sin capacidades: "${t.agendaNombre}"`);
-          return { tarea: t, dias: [], vacia: true, error: null };
-        }
-
-        this.logger.warn(`Falló "${t.agendaNombre}" — ${(e as Error).message}`);
-        return {
-          tarea: t,
-          dias: [],
-          vacia: false,
-          error: (e as Error).message,
-        };
-      }
+      // Cancelada: lo que falta no se pide (el reporte no se guarda)
+      if (parar) return { tarea: t, dias: [], vacia: true, error: null };
+      const r = await this.consultar(t, pais, desdeRipley);
+      if (seguir?.agenda && !(await seguir.agenda({ cd: t.cd.code, ok: !r.error }))) parar = true;
+      return r;
     });
 
     // 5. Aplanar al grano fino: CD × jornada × día
@@ -210,5 +205,37 @@ export class CdsService {
       excluidas,
       cobertura: { agendas: tareas.length, exitosas, vacias, fallidas },
     };
+  }
+
+  /** Las capacidades de una agenda: una llamada cubre todos los días del rango */
+  private async consultar(
+    t: Tarea,
+    pais: string,
+    desdeRipley: string,
+  ): Promise<{ tarea: Tarea; dias: CapacityByDay[]; vacia: boolean; error: string | null }> {
+    try {
+      const data = await this.catalogos.capacidadesDePicking(t.scheduleId, pais, desdeRipley);
+      return {
+        tarea: t,
+        dias: data?.capacityByDayArray ?? [],
+        vacia: false,
+        error: null,
+      };
+    } catch (e) {
+      // Un 404 significa que la agenda existe pero no tiene capacidades:
+      // se omite del reporte sin contarla como fallo.
+      if (e instanceof RipleyApiError && e.esNoEncontrado) {
+        this.logger.log(`Sin capacidades: "${t.agendaNombre}"`);
+        return { tarea: t, dias: [], vacia: true, error: null };
+      }
+
+      this.logger.warn(`Falló "${t.agendaNombre}" — ${(e as Error).message}`);
+      return {
+        tarea: t,
+        dias: [],
+        vacia: false,
+        error: (e as Error).message,
+      };
+    }
   }
 }

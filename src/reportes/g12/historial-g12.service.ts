@@ -12,6 +12,7 @@ import type {
 } from './interfaces/g12.interface.js';
 import { esDuplicado, faltaColumna, falloSupabase } from '../../nucleo/supabase/errores.js';
 import { leerTodo } from '../../nucleo/supabase/leer-todo.js';
+import { asegurarTurnoDelPais } from '../comun/turno-pais.js';
 
 const TABLA = 'g12_actualizaciones';
 const TABLA_PETICIONES = 'g12_peticiones';
@@ -197,6 +198,8 @@ export class HistorialG12Service {
   ): Promise<ActualizacionG12> {
     const enCurso = await this.enCurso(pais);
     if (enCurso) throw this.ocupado(enCurso);
+    // Ni mientras otro reporte del país (el ST, el de CDs) se actualiza
+    await asegurarTurnoDelPais(this.supabase.admin, pais, 'g12');
 
     const ahora = new Date().toISOString();
     const { data, error } = await this.supabase.admin

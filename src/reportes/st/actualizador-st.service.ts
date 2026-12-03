@@ -14,8 +14,12 @@ const ESTADO_MS = 1000;
 
 /** Lo que el panel pregunta cada pocos segundos: barato, sin el reporte */
 export interface EstadoSt {
+  /** Una actualización o un cambio de días de RT o DT (`tipo`): uno a la vez por país */
   enCurso: ActualizacionSt | null;
+  /** La última actualización que terminó (los cambios no cuentan) */
   ultima: ActualizacionSt | null;
+  /** El último cambio de días de RT o DT que terminó: con él se avisa cómo salió */
+  cambio: ActualizacionSt | null;
   /** Cuándo se generó el reporte guardado: si cambia, el panel lo vuelve a pedir */
   version: string | null;
 }
@@ -149,12 +153,12 @@ export class ActualizadorStService {
     const guardado = this.estados.get(pais);
     if (guardado && guardado.hasta > Date.now()) return guardado.promesa;
     const promesa = (async () => {
-      const [enCurso, ultima, version] = await Promise.all([
+      const [enCurso, { ultima, cambio }, version] = await Promise.all([
         this.datos.enCurso(pais),
-        this.datos.ultima(pais),
+        this.datos.ultimas(pais),
         this.datos.versionReporte(pais),
       ]);
-      return { enCurso, ultima, version };
+      return { enCurso, ultima, cambio, version };
     })();
     this.estados.set(pais, { hasta: Date.now() + ESTADO_MS, promesa });
     promesa.catch(() => this.estados.delete(pais));

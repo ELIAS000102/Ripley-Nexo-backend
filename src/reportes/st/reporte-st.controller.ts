@@ -104,8 +104,10 @@ export class ReporteStController {
   /**
    * PUT /reportes/st/picking?pais=CL — cambia días de los pickings RT o DT en
    * Ripley: `{ tabla: 'pickingRt', cambios: [{ codigo, fecha, asignado?, activa? }] }`.
-   * Cada día sale con su resultado; el reporte guardado se corrige con los que
-   * se cambiaron. 409 si alguien actualiza el reporte.
+   * Corre en segundo plano como una actualización (toma el turno del país y se
+   * ve su progreso en el estado): responde al momento con la fila en curso, y
+   * cómo salió queda en ella al terminar. 409 si alguien actualiza el reporte o
+   * cambia el picking.
    */
   @Auditar('reporte-st.editar-picking')
   @Put('picking')
@@ -114,7 +116,7 @@ export class ReporteStController {
     @Query() query: PaisDto,
     @Body() body: Record<string, unknown>,
   ) {
-    return this.picking.editar(query.pais ?? 'PE', body, usuario.email ?? null);
+    return this.picking.editar(query.pais ?? 'PE', body, usuario);
   }
 
   // ───────── Configuración ─────────

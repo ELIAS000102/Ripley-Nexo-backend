@@ -1,0 +1,241 @@
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
+import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
+import { esDuplicado, falloSupabase, faltaTabla } from '../../nucleo/supabase/errores.js';
+import { asegurarTurnoDelPais } from '../comun/turno-pais.js';
+import type { ReporteCds } from './interfaces/reporte-cds.interface.js';
+
+/** Sin latido en este tiempo, una actualización quedó abandonada (el backend se reinició a mitad) */
+const ABANDONADA_MS = 3 * 60_000;
+const DIAS_HISTORIAL = 30;
+const SQL = 'Faltan las tablas del Reporte de CDs en Supabase: ejecuta docs/sql/supabase/11-reporte-cds.sql.';
+
+export type EstadoActualizacionCds = 'en_curso' | 'terminada' | 'cancelada' | 'abandonada' | 'fallida';
+
+/** Un CD de una actualización: cuántas agendas lleva de cuántas */
+export interface PasoCds {
+  clave: string;
+  titulo: string;
+  total: number;
+  hechas: number;
+  errores: number;
+}
+
+export interface ActualizacionCds {
+  id: string;
+  pais: string;
+  estado: EstadoActualizacionCds;
+  usuarioEmail: string | null;
+  inicio: string;
+  fin: string | null;
+  latido: string | null;
+  /** Agendas consultadas de cuántas (0 de 0 mientras se buscan las agendas) */
+  hechas: number;
+  total: number;
+  /** El último CD que avanzó, o qué está haciendo */
+  actual: string | null;
+  error: string | null;
+  pasos: PasoCds[];
+  /** Los días y desde cuándo se pidió */
+  parametros: { dias: number; desde: string } | null;
+}
+
+/** El reporte guardado: el de siempre, con quién y cuándo lo generó */
+export interface ReporteCdsGuardado extends ReporteCds {
+  generado: string;
+  usuarioEmail: string | null;
+  actualizacionId: string | null;
+}
+
+interface FilaActualizacion {
+  id: string;
+  pais: string;
+  estado: EstadoActualizacionCds;
+  usuario_email: string | null;
+  inicio: string;
+  fin: string | null;
+  latido: string | null;
+  hechas: number;
+  total: number;
+  actual: string | null;
+  error: string | null;
+  pasos?: PasoCds[] | null;
+  parametros?: { dias: number; desde: string } | null;
+}
+
+const aActualizacion = (f: FilaActualizacion): ActualizacionCds => ({
+  id: f.id,
+  pais: f.pais,
+  estado: f.estado,
+  usuarioEmail: f.usuario_email,
+  inicio: f.inicio,
+  fin: f.fin,
+  latido: f.latido,
+  hechas: f.hechas ?? 0,
+  total: f.total ?? 0,
+  actual: f.actual,
+  error: f.error,
+  pasos: f.pasos ?? [],
+  parametros: f.parametros ?? null,
+});
+
+/**
+ * Lo que el Reporte de CDs guarda en Supabase, como el ST:
+ * - `cds_actualizaciones`: quién actualiza, cuánto lleva y cómo terminó. Una a
+ *   la vez por país (índice único), y ninguna mientras otro reporte del mismo
+ *   país se actualiza;
+ * - `cds_reportes`: el último reporte de cada país, el que ve todo el equipo.
+ *
+ * Perú y Chile van cada uno por su lado: su configuración, su turno y su reporte.
+ */
+@Injectable()
+export class DatosCdsService {
+  private readonly logger = new Logger(DatosCdsService.name);
+
+  constructor(private readonly supabase: SupabaseService) {}
+
+  /** La que está en curso en el país; una sin latido hace rato se da por abandonada */
+  async enCurso(pais: string): Promise<ActualizacionCds | null> {
+    const { data, error } = await this.supabase.admin
+      .from('cds_actualizaciones')
+      .select('*')
+      .eq('pais', pais)
+      .eq('estado', 'en_curso')
+      .maybeSingle();
+    if (error) {
+      if (faltaTabla(error)) return null;
+      falloSupabase(this.logger, error, 'leer la actualización en curso del Reporte de CDs');
+    }
+    if (!data) return null;
+    const a = aActualizacion(data as FilaActualizacion);
+    if (Date.now() - new Date(a.latido ?? a.inicio).getTime() > ABANDONADA_MS) {
+      await this.terminar(a.id, 'abandonada', 'El backend dejó de dar señal de vida (se reinició a mitad).');
+      return null;
+    }
+    return a;
+  }
+
+  /** La última que terminó (bien o no) */
+  async ultima(pais: string): Promise<ActualizacionCds | null> {
+    const { data, error } = await this.supabase.admin
+      .from('cds_actualizaciones')
+      .select('*')
+      .eq('pais', pais)
+      .neq('estado', 'en_curso')
+      .order('inicio', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) return null;
+    return data ? aActualizacion(data as FilaActualizacion) : null;
+  }
+
+  /** Toma el turno del país. 409 si alguien actualiza este reporte u otro del mismo país */
+  async crear(
+    pais: string,
+    usuario: UsuarioAutenticado,
+    parametros: { dias: number; desde: string },
+  ): Promise<ActualizacionCds> {
+    const otra = await this.enCurso(pais);
+    if (otra) throw this.ocupado(otra);
+    await asegurarTurnoDelPais(this.supabase.admin, pais, 'cds');
+    const ahora = new Date().toISOString();
+    const { data, error } = await this.supabase.admin
+      .from('cds_actualizaciones')
+      .insert({
+        pais,
+        estado: 'en_curso',
+        usuario_id: usuario.id,
+        usuario_email: usuario.email ?? null,
+        inicio: ahora,
+        latido: ahora,
+        hechas: 0,
+        total: 0,
+        actual: 'Buscando las agendas de los CDs',
+        pasos: [],
+        parametros,
+      })
+      .select('*')
+      .single();
+    if (esDuplicado(error)) {
+      const enMarcha = await this.enCurso(pais);
+      throw enMarcha
+        ? this.ocupado(enMarcha)
+        : new ConflictException('Alguien acaba de empezar a actualizar el Reporte de CDs. Espera a que termine.');
+    }
+    if (error || !data) falloSupabase(this.logger, error, 'empezar la actualización del Reporte de CDs', SQL);
+    const limite = new Date(Date.now() - DIAS_HISTORIAL * 86_400_000).toISOString();
+    void Promise.resolve(this.supabase.admin.from('cds_actualizaciones').delete().lt('inicio', limite)).catch(
+      () => undefined,
+    );
+    return aActualizacion(data as FilaActualizacion);
+  }
+
+  /** Señal de vida y avance. Devuelve si sigue en curso (alguien pudo cancelarla o darla por abandonada) */
+  async latir(
+    id: string,
+    avance: { hechas?: number; total?: number; actual?: string | null; pasos?: PasoCds[] } = {},
+  ): Promise<boolean> {
+    const { data, error } = await this.supabase.admin
+      .from('cds_actualizaciones')
+      .update({ latido: new Date().toISOString(), ...avance })
+      .eq('id', id)
+      .eq('estado', 'en_curso')
+      .select('id');
+    if (error) return true;
+    return (data ?? []).length > 0;
+  }
+
+  async terminar(id: string, estado: Exclude<EstadoActualizacionCds, 'en_curso'>, error?: string | null) {
+    await this.supabase.admin
+      .from('cds_actualizaciones')
+      .update({ estado, fin: new Date().toISOString(), error: error ?? null, actual: null })
+      .eq('id', id)
+      .eq('estado', 'en_curso');
+  }
+
+  // ───────── El reporte de cada país ─────────
+
+  async guardarReporte(pais: string, r: ReporteCdsGuardado): Promise<void> {
+    const { error } = await this.supabase.admin.from('cds_reportes').upsert(
+      {
+        pais,
+        generado: r.generado,
+        usuario_email: r.usuarioEmail,
+        actualizacion_id: r.actualizacionId,
+        reporte: r,
+      },
+      { onConflict: 'pais' },
+    );
+    if (error) falloSupabase(this.logger, error, 'guardar el Reporte de CDs', SQL);
+  }
+
+  async leerReporte(pais: string): Promise<ReporteCdsGuardado | null> {
+    const { data, error } = await this.supabase.admin
+      .from('cds_reportes')
+      .select('reporte')
+      .eq('pais', pais)
+      .maybeSingle();
+    if (error) {
+      if (faltaTabla(error)) return null;
+      falloSupabase(this.logger, error, 'leer el Reporte de CDs');
+    }
+    return ((data as { reporte?: ReporteCdsGuardado } | null)?.reporte ?? null) as ReporteCdsGuardado | null;
+  }
+
+  /** Cuándo se generó el reporte guardado: la versión que miran los paneles */
+  async versionReporte(pais: string): Promise<string | null> {
+    const { data, error } = await this.supabase.admin
+      .from('cds_reportes')
+      .select('generado')
+      .eq('pais', pais)
+      .maybeSingle();
+    if (error) return null;
+    return (data as { generado?: string } | null)?.generado ?? null;
+  }
+
+  private ocupado(a: ActualizacionCds) {
+    return new ConflictException(
+      `${a.usuarioEmail ?? 'Otra persona'} está actualizando el Reporte de CDs de ${a.pais} (${a.hechas} de ${a.total} agendas). Cuando termine, lo verás aquí.`,
+    );
+  }
+}

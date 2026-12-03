@@ -4,6 +4,7 @@ import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
 import { enTrozos, leerTodo } from '../../nucleo/supabase/leer-todo.js';
 import { esDuplicado, falloSupabase, faltaColumna, faltaTabla } from '../../nucleo/supabase/errores.js';
 import { sumarDias } from '../../nucleo/fechas.js';
+import { asegurarTurnoDelPais } from '../comun/turno-pais.js';
 import type { PasoSt, PeticionSt, ReporteSt, TipoIdsSt } from './interfaces/reporte-st.interface.js';
 
 /** Sin latido en este tiempo, una actualización quedó abandonada (el backend se reinició a mitad) */
@@ -11,6 +12,14 @@ const ABANDONADA_MS = 3 * 60_000;
 const DIAS_HISTORIAL = 30;
 /** El día del historial se cuenta en la hora del país */
 const DESFASE: Record<string, string> = { PE: '-05:00', CL: '-03:00' };
+/**
+ * Los pasos de un cambio de días de RT o DT (clic derecho en el reporte) llevan
+ * esta marca en la clave: `cambio:pickingRt:0`. Así el cambio usa la misma fila
+ * (el mismo turno por país y el mismo progreso) sin columnas nuevas.
+ */
+export const MARCA_CAMBIO = 'cambio:';
+/** Cuántas filas se miran para encontrar la última actualización y el último cambio */
+const ULTIMAS = 20;
 
 export interface FilaIdsSt {
   firma: string;
@@ -23,6 +32,10 @@ export type EstadoActualizacionSt = 'en_curso' | 'terminada' | 'cancelada' | 'ab
 export interface ActualizacionSt {
   id: string;
   pais: string;
+  /** Una actualización del reporte, o un cambio de días de RT o DT desde el reporte */
+  tipo: 'actualizacion' | 'cambio';
+  /** En un cambio, la tabla: pickingRt o pickingDt */
+  tabla: 'pickingRt' | 'pickingDt' | null;
   estado: EstadoActualizacionSt;
   usuarioEmail: string | null;
   inicio: string;
@@ -72,9 +85,16 @@ interface FilaPeticion {
   ms: number | null;
   ids: 'guardados' | 'consultados' | null;
 }
+const tablaDelCambio = (pasos: PasoSt[] | null | undefined) => {
+  const clave = (pasos ?? []).find((p) => p.clave.startsWith(MARCA_CAMBIO))?.clave;
+  const tabla = clave?.split(':')[1];
+  return tabla === 'pickingRt' || tabla === 'pickingDt' ? tabla : null;
+};
 const aActualizacion = (f: FilaActualizacion): ActualizacionSt => ({
   id: f.id,
   pais: f.pais,
+  tipo: tablaDelCambio(f.pasos) ? 'cambio' : 'actualizacion',
+  tabla: tablaDelCambio(f.pasos),
   estado: f.estado,
   usuarioEmail: f.usuario_email,
   inicio: f.inicio,
@@ -204,17 +224,25 @@ export class DatosStService {
     return a;
   }
 
-  async ultima(pais: string): Promise<ActualizacionSt | null> {
+  /**
+   * La última actualización terminada (o cancelada, o fallida) y el último
+   * cambio de días de RT o DT, cada uno por su lado: la barra del reporte
+   * enseña la actualización; el cambio solo sirve para avisar cómo salió.
+   */
+  async ultimas(pais: string): Promise<{ ultima: ActualizacionSt | null; cambio: ActualizacionSt | null }> {
     const { data, error } = await this.supabase.admin
       .from('st_actualizaciones')
       .select('*')
       .eq('pais', pais)
       .neq('estado', 'en_curso')
       .order('inicio', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (error) return null;
-    return data ? aActualizacion(data as FilaActualizacion) : null;
+      .limit(ULTIMAS);
+    if (error) return { ultima: null, cambio: null };
+    const filas = ((data ?? []) as FilaActualizacion[]).map(aActualizacion);
+    return {
+      ultima: filas.find((a) => a.tipo === 'actualizacion') ?? null,
+      cambio: filas.find((a) => a.tipo === 'cambio') ?? null,
+    };
   }
 
   async crear(
@@ -225,6 +253,8 @@ export class DatosStService {
   ): Promise<ActualizacionSt> {
     const otra = await this.enCurso(pais);
     if (otra) throw this.ocupado(otra);
+    // Ni mientras otro reporte del país (el G12, el de CDs) se actualiza
+    await asegurarTurnoDelPais(this.supabase.admin, pais, 'st');
     const ahora = new Date().toISOString();
     const { data, error } = await this.supabase.admin
       .from('st_actualizaciones')
@@ -336,7 +366,8 @@ export class DatosStService {
       if (faltaTabla(error)) return [];
       falloSupabase(this.logger, error, 'leer el historial del Reporte ST');
     }
-    return ((data ?? []) as FilaActualizacion[]).map(aActualizacion);
+    // Los cambios de RT y DT no tienen peticiones que ver: no van al historial
+    return ((data ?? []) as FilaActualizacion[]).map(aActualizacion).filter((a) => a.tipo === 'actualizacion');
   }
 
   /** Una actualización con todas sus peticiones, en orden */
@@ -412,6 +443,10 @@ export class DatosStService {
   }
 
   private ocupado(a: ActualizacionSt) {
+    if (a.tipo === 'cambio')
+      return new ConflictException(
+        `${a.usuarioEmail ?? 'Otra persona'} está cambiando días del picking ${a.tabla === 'pickingDt' ? 'DT' : 'RT'} de ${a.pais} (${a.hechas} de ${a.total}). Cuando termine, podrás actualizar.`,
+      );
     return new ConflictException(
       `${a.usuarioEmail ?? 'Otra persona'} está actualizando el Reporte ST de ${a.pais} (${a.hechas} de ${a.total} tiendas). Cuando termine, lo verás aquí.`,
     );

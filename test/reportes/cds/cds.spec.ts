@@ -216,6 +216,17 @@ describe('El reporte de los CDs', () => {
     expect(r.excluidas).toEqual({ 20026: ['RL'] });
   });
 
+  it('quien lo sigue (la actualización en segundo plano) sabe cuántas agendas tiene cada CD y cada una que termina', async () => {
+    const agendas = vi.fn(async () => undefined);
+    const agenda = vi.fn(async () => true);
+    await new CdsService(ripley().catalogos, configuracionCdsFalsa(villa)).reporte('PE', 2, '2026-10-09', {
+      agendas,
+      agenda,
+    });
+    expect(agendas).toHaveBeenCalledWith([{ cd: expect.objectContaining({ code: '20026' }), total: 2 }]);
+    expect(agenda.mock.calls).toEqual([[{ cd: '20026', ok: true }], [{ cd: '20026', ok: true }]]);
+  });
+
   it('sin CDs configurados para el país, dice dónde se configuran', async () => {
     await expect(new CdsService(ripley().catalogos, configuracionCdsFalsa({})).reporte('CL', 1)).rejects.toThrow(
       /Configurar CDs/,

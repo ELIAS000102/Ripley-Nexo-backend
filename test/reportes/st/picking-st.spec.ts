@@ -7,15 +7,22 @@ import type { RipleyHttpService } from '../../../src/ripley/ripley-http.service.
 import { PickingService as PickingReal } from '../../../src/agendas/picking/picking.service.js';
 import type { ConfiguracionStService } from '../../../src/reportes/st/configuracion-st.service.js';
 import { firmaPicking } from '../../../src/reportes/st/configuracion-st.js';
-import type { DatosStService } from '../../../src/reportes/st/datos-st.service.js';
+import { DatosStService } from '../../../src/reportes/st/datos-st.service.js';
 import type { DiaSt, ReporteSt } from '../../../src/reportes/st/interfaces/reporte-st.interface.js';
-import { normalizarCambiosPicking, PickingStService } from '../../../src/reportes/st/picking-st.service.js';
+import {
+  normalizarCambiosPicking,
+  PickingStService,
+  type CambioPickingSt,
+} from '../../../src/reportes/st/picking-st.service.js';
 
 /*
  * Cambiar un día de los pickings RT y DT desde el reporte: el asignado, si está
  * activo, o una fecha para todas las tiendas. Va a Ripley con la agenda de cada
- * tienda y el reporte guardado se corrige sin volver a leerlo.
+ * tienda y el reporte guardado se corrige sin volver a leerlo. Corre en segundo
+ * plano como una actualización: toma el turno del país y deja su progreso.
  */
+
+const ANA = { id: 'u1', email: 'ana@ripley.cl' };
 
 const FECHAS = ['2026-12-02', '2026-12-03'];
 const dia = (fecha: string, asignado: number, utilizado: number, activa = true): DiaSt => ({
@@ -65,14 +72,28 @@ function reporte(): ReporteSt {
   } as unknown as ReporteSt;
 }
 
-function montar(o: { enCurso?: boolean; falla?: string; negativo?: string } = {}) {
+function montar(
+  o: { enCurso?: 'actualizacion' | 'cambio'; falla?: string; negativo?: string; cancelarTras?: number } = {},
+) {
   const guardado: { r: ReporteSt | null } = { r: null };
+  let latidos = 0;
   const ids = new Map([
     [firmaPicking('10046', 'RT', 'Tobalaba'), { ids: { scheduleId: 'sch-46' } }],
     [firmaPicking('10048', 'RT', 'Huechuraba'), { ids: { scheduleId: 'sch-48' } }],
   ]);
   const datos = {
-    enCurso: vi.fn().mockResolvedValue(o.enCurso ? { usuarioEmail: 'ana@ripley.cl' } : null),
+    enCurso: vi.fn().mockResolvedValue(o.enCurso ? { usuarioEmail: 'luis@ripley.cl', tipo: o.enCurso } : null),
+    crear: vi.fn(async (pais: string, _u: unknown, total: number, pasos: unknown[]) => ({
+      id: 'act-1',
+      pais,
+      estado: 'en_curso',
+      hechas: 0,
+      total,
+      pasos,
+    })),
+    // Con cancelarTras, después de esos latidos la fila ya no sigue en curso (la cancelaron)
+    latir: vi.fn(async () => ++latidos <= (o.cancelarTras ?? Infinity)),
+    terminar: vi.fn().mockResolvedValue(undefined),
     cargarIds: vi.fn().mockResolvedValue(ids),
     leerReporte: vi.fn().mockResolvedValue(reporte()),
     guardarReporte: vi.fn(async (_p: string, r: ReporteSt) => {
@@ -85,7 +106,7 @@ function montar(o: { enCurso?: boolean; falla?: string; negativo?: string } = {}
         pickingRt: [
           { grupo: 'RM', codigo: '10046', nombre: 'Tobalaba', agenda: 'Tobalaba' },
           { grupo: 'RM', codigo: '10048', nombre: 'Huechuraba', agenda: 'Huechuraba' },
-          { grupo: 'RM', codigo: '10099', nombre: 'Sin ids', agenda: 'Sin ids' },
+          { grupo: 'Norte', codigo: '10099', nombre: 'Sin ids', agenda: 'Sin ids' },
         ],
         pickingDt: [],
       },
@@ -128,19 +149,24 @@ function montar(o: { enCurso?: boolean; falla?: string; negativo?: string } = {}
     const fecha = desde.split('-').reverse().join('-');
     return { capacityByDayArray: [dia(scheduleId, fecha)] };
   });
-  const contexto = { registrarCambio: vi.fn() } as unknown as ContextoPeticion;
+  const contexto = {
+    registrarCambio: vi.fn(),
+    identificarUsuario: vi.fn(),
+    ejecutar: (fn: () => unknown) => fn(),
+  } as unknown as ContextoPeticion;
   const s = new PickingStService(configuracion, datos, { cambiarDia, obtener } as unknown as PickingService, contexto);
-  return { s, cambiarDia, datos, guardado, contexto };
+  /** Lanza el cambio y espera a que termine, como lo vería el panel al final */
+  const editar = async (entrada: { tabla: string; cambios: CambioPickingSt[] }) => {
+    const fila = await s.editar('CL', entrada, ANA);
+    return { fila, ...(await s.terminado(fila.id)!) };
+  };
+  return { s, editar, cambiarDia, datos, guardado, contexto };
 }
 
 describe('Reporte ST: cambiar días de los pickings', () => {
   it('cambia el asignado en Ripley y corrige el día y los totales del reporte', async () => {
-    const { s, cambiarDia, guardado } = montar();
-    const r = await s.editar(
-      'CL',
-      { tabla: 'pickingRt', cambios: [{ codigo: '10046', fecha: FECHAS[1], asignado: 200 }] },
-      'ana@ripley.cl',
-    );
+    const { editar, cambiarDia, guardado } = montar();
+    const r = await editar({ tabla: 'pickingRt', cambios: [{ codigo: '10046', fecha: FECHAS[1], asignado: 200 }] });
 
     expect(cambiarDia).toHaveBeenCalledWith('sch-46', FECHAS[1], { assigned: 200, active: undefined }, 'CL', {
       sinNegativo: true,
@@ -158,8 +184,8 @@ describe('Reporte ST: cambiar días de los pickings', () => {
   });
 
   it('activa una fecha para varias tiendas y cuenta las que fallan sin tumbar a las demás', async () => {
-    const { s, guardado } = montar({ falla: 'sch-48' });
-    const r = await s.editar('CL', {
+    const { editar, guardado } = montar({ falla: 'sch-48' });
+    const r = await editar({
       tabla: 'pickingRt',
       cambios: ['10046', '10048', '10099'].map((codigo) => ({ codigo, fecha: FECHAS[1], activa: true })),
     });
@@ -173,8 +199,8 @@ describe('Reporte ST: cambiar días de los pickings', () => {
   });
 
   it('un día en negativo no se activa solo: sale con su error y no toca el reporte', async () => {
-    const { s, datos } = montar({ negativo: 'sch-46' });
-    const r = await s.editar('CL', {
+    const { editar, datos } = montar({ negativo: 'sch-46' });
+    const r = await editar({
       tabla: 'pickingRt',
       cambios: [{ codigo: '10046', fecha: FECHAS[1], activa: true }],
     });
@@ -184,8 +210,8 @@ describe('Reporte ST: cambiar días de los pickings', () => {
   });
 
   it('con un asignado nuevo, primero lo guarda y después lo enciende (como a mano)', async () => {
-    const { s, cambiarDia } = montar({ negativo: 'sch-46' });
-    const r = await s.editar('CL', {
+    const { editar, cambiarDia } = montar({ negativo: 'sch-46' });
+    const r = await editar({
       tabla: 'pickingRt',
       cambios: [{ codigo: '10046', fecha: FECHAS[1], asignado: 40, activa: true }],
     });
@@ -194,13 +220,13 @@ describe('Reporte ST: cambiar días de los pickings', () => {
   });
 
   it('si Ripley responde bien pero el día no cambió, lo dice', async () => {
-    const { s, cambiarDia } = montar({ negativo: 'sch-46' });
+    const { editar, cambiarDia } = montar({ negativo: 'sch-46' });
     // Se salta la comprobación previa: Ripley "acepta" y no lo enciende
     cambiarDia.mockImplementationOnce(async (_id: string, fecha: string) => {
       const d = { day: `${fecha}T03:00:00.000Z`, assigned: 30, occupied: 40, active: false };
       return { antes: d, despues: { ...d, active: true }, respuesta: {} };
     });
-    const r = await s.editar('CL', {
+    const r = await editar({
       tabla: 'pickingRt',
       cambios: [{ codigo: '10046', fecha: FECHAS[1], activa: true }],
     });
@@ -208,21 +234,77 @@ describe('Reporte ST: cambiar días de los pickings', () => {
   });
 
   it('no cambia nada mientras alguien actualiza el reporte', async () => {
-    const { s, cambiarDia } = montar({ enCurso: true });
+    const { s, cambiarDia } = montar({ enCurso: 'actualizacion' });
     await expect(
-      s.editar('CL', { tabla: 'pickingRt', cambios: [{ codigo: '10046', fecha: FECHAS[0], activa: false }] }),
+      s.editar('CL', { tabla: 'pickingRt', cambios: [{ codigo: '10046', fecha: FECHAS[0], activa: false }] }, ANA),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(cambiarDia).not.toHaveBeenCalled();
   });
 
   it('sin ningún cambio hecho no toca el reporte', async () => {
-    const { s, datos } = montar({ falla: 'sch-46' });
-    const r = await s.editar('CL', {
+    const { editar, datos } = montar({ falla: 'sch-46' });
+    const r = await editar({
       tabla: 'pickingRt',
       cambios: [{ codigo: '10046', fecha: FECHAS[0], activa: false }],
     });
     expect(r.generado).toBeNull();
     expect(datos.guardarReporte).not.toHaveBeenCalled();
+  });
+
+  it('corre como una actualización: un paso por grupo, el avance día a día y cómo salió', async () => {
+    const { s, datos } = montar({ falla: 'sch-48' });
+    const fila = await s.editar(
+      'CL',
+      {
+        tabla: 'pickingRt',
+        cambios: ['10046', '10048', '10099', '20000'].map((codigo) => ({ codigo, fecha: FECHAS[1], activa: true })),
+      },
+      ANA,
+    );
+    // Responde al momento con la fila en curso, con sus pasos
+    expect(fila.pasos.map((p) => [p.clave, p.titulo, p.total])).toEqual([
+      ['cambio:pickingRt:0', 'RM', 2],
+      ['cambio:pickingRt:1', 'Norte', 1],
+      ['cambio:pickingRt:2', 'Fuera del picking', 1],
+    ]);
+    expect(datos.crear).toHaveBeenCalledWith('CL', ANA, 4, expect.any(Array));
+    await s.terminado(fila.id);
+
+    expect(vi.mocked(datos.latir).mock.calls.map((c) => c[1]?.hechas)).toEqual([1, 2, 3, 4]);
+    expect(fila.pasos.map((p) => [p.hechas, p.errores])).toEqual([
+      [2, 1],
+      [1, 1],
+      [1, 1],
+    ]);
+    const [id, estado, error, resumen] = vi.mocked(datos.terminar).mock.calls[0];
+    expect([id, estado]).toEqual(['act-1', 'terminada']);
+    expect(error).toMatch(/^3 días no se cambiaron: 10048 el 03\/12 \(Ripley no respondió\); 10099 el 03\/12/);
+    expect(resumen).toEqual({ total: 4, error: 3, sinDatos: 0, omitidas: 0 });
+  });
+
+  it('si la cancelan, no manda los que faltan y corrige el reporte con los que hizo', async () => {
+    const { editar, datos, cambiarDia, guardado } = montar({ cancelarTras: 0 });
+    const r = await editar({
+      tabla: 'pickingRt',
+      cambios: ['10046', '10048', '10099', '10046'].map((codigo, i) => ({
+        codigo,
+        fecha: i === 3 ? FECHAS[0] : FECHAS[1],
+        activa: true,
+      })),
+    });
+    // Van de 3 en 3: los tres primeros ya estaban en marcha; el cuarto no se manda
+    expect(r).toMatchObject({ cambiados: 2, fallidos: 1, omitidos: 1 });
+    expect(r.resultados[3].error).toBe('No se mandó: se canceló.');
+    expect(cambiarDia).toHaveBeenCalledTimes(2);
+    expect(guardado.r!.editado).toMatchObject({ dias: 2 });
+    expect(vi.mocked(datos.terminar).mock.calls[0][3]).toEqual({ total: 4, error: 1, sinDatos: 0, omitidas: 1 });
+  });
+
+  it('mientras otro cambia el picking, tampoco', async () => {
+    const { s } = montar({ enCurso: 'cambio' });
+    await expect(
+      s.editar('CL', { tabla: 'pickingRt', cambios: [{ codigo: '10046', fecha: FECHAS[0], activa: false }] }, ANA),
+    ).rejects.toThrow(/luis@ripley.cl está cambiando el picking de CL/);
   });
 
   it('comprueba lo que llega', () => {
@@ -314,5 +396,34 @@ describe('PickingService.cambiarDia: lo que no se cambia se queda como está en 
       /negativo \(12 utilizado y 10 asignado\).*sube el asignado a 12/,
     );
     expect(put).not.toHaveBeenCalled();
+  });
+});
+
+describe('Reporte ST: los cambios de RT y DT en la fila de las actualizaciones', () => {
+  const fila = (id: string, cambio: boolean) => ({
+    id,
+    pais: 'CL',
+    estado: 'terminada',
+    inicio: '2026-12-02T15:00:00.000Z',
+    pasos: [{ clave: cambio ? 'cambio:pickingDt:0' : 'g0', titulo: 'RM', total: 1, hechas: 1, errores: 0 }],
+  });
+  // Una consulta de Supabase de mentira: cada método devuelve la misma y, al esperarla, las filas
+  const consulta = (data: unknown[]) => {
+    const q: Record<string, unknown> = {};
+    for (const m of ['select', 'eq', 'neq', 'order', 'limit', 'gte', 'lt']) q[m] = () => q;
+    q.then = (ok: (r: unknown) => unknown) => ok({ data, error: null });
+    return q;
+  };
+  const datosCon = (filas: unknown[]) => new DatosStService({ admin: { from: () => consulta(filas) } } as never);
+
+  it('la última actualización y el último cambio van cada uno por su lado', async () => {
+    const r = await datosCon([fila('c2', true), fila('a1', false), fila('c1', true)]).ultimas('CL');
+    expect(r.ultima).toMatchObject({ id: 'a1', tipo: 'actualizacion', tabla: null });
+    expect(r.cambio).toMatchObject({ id: 'c2', tipo: 'cambio', tabla: 'pickingDt' });
+  });
+
+  it('el historial (Solicitudes) solo trae actualizaciones', async () => {
+    const h = await datosCon([fila('c2', true), fila('a1', false)]).historial('CL');
+    expect(h.map((a) => a.id)).toEqual(['a1']);
   });
 });
