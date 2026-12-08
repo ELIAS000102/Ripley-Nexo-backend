@@ -13,6 +13,15 @@ const DIAS_HISTORIAL = 30;
 /** El día del historial se cuenta en la hora del país */
 const DESFASE: Record<string, string> = { PE: '-05:00', CL: '-03:00' };
 const SQL = 'Faltan las tablas del Reporte de CDs en Supabase: ejecuta docs/sql/supabase/11-reporte-cds.sql.';
+/**
+ * Los pasos de un cambio de días del picking (clic derecho en el reporte)
+ * llevan esta marca en la clave: `cambio:<código del CD>`. Así el cambio usa la
+ * misma fila (el mismo turno por país y el mismo progreso) sin columnas
+ * nuevas, como en el ST.
+ */
+export const MARCA_CAMBIO_CDS = 'cambio:';
+/** Cuántas filas se miran para encontrar la última actualización y el último cambio */
+const ULTIMAS = 20;
 
 export type EstadoActualizacionCds = 'en_curso' | 'terminada' | 'cancelada' | 'abandonada' | 'fallida';
 
@@ -28,6 +37,8 @@ export interface PasoCds {
 export interface ActualizacionCds {
   id: string;
   pais: string;
+  /** Una actualización del reporte, o un cambio de días del picking desde el reporte */
+  tipo: 'actualizacion' | 'cambio';
   estado: EstadoActualizacionCds;
   usuarioEmail: string | null;
   inicio: string;
@@ -60,6 +71,8 @@ export interface ReporteCdsGuardado extends ReporteCds {
   generado: string;
   usuarioEmail: string | null;
   actualizacionId: string | null;
+  /** El último cambio de días hecho desde el reporte: también cambia la versión */
+  editado?: { en: string; por: string | null; dias: number } | null;
 }
 
 interface FilaActualizacion {
@@ -94,9 +107,12 @@ interface FilaPeticion {
   ids: 'guardados' | 'consultados' | null;
 }
 
+const esCambio = (pasos: PasoCds[] | null | undefined) =>
+  (pasos ?? []).some((p) => p.clave.startsWith(MARCA_CAMBIO_CDS));
 const aActualizacion = (f: FilaActualizacion): ActualizacionCds => ({
   id: f.id,
   pais: f.pais,
+  tipo: esCambio(f.pasos) ? 'cambio' : 'actualizacion',
   estado: f.estado,
   usuarioEmail: f.usuario_email,
   inicio: f.inicio,
@@ -147,25 +163,37 @@ export class DatosCdsService {
     return a;
   }
 
-  /** La última que terminó (bien o no) */
-  async ultima(pais: string): Promise<ActualizacionCds | null> {
+  /**
+   * La última actualización que terminó (bien o no) y el último cambio de días
+   * del picking, cada uno por su lado: la barra del reporte enseña la
+   * actualización; el cambio solo sirve para avisar cómo salió.
+   */
+  async ultimas(pais: string): Promise<{ ultima: ActualizacionCds | null; cambio: ActualizacionCds | null }> {
     const { data, error } = await this.supabase.admin
       .from('cds_actualizaciones')
       .select('*')
       .eq('pais', pais)
       .neq('estado', 'en_curso')
       .order('inicio', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (error) return null;
-    return data ? aActualizacion(data as FilaActualizacion) : null;
+      .limit(ULTIMAS);
+    if (error) return { ultima: null, cambio: null };
+    const filas = ((data ?? []) as FilaActualizacion[]).map(aActualizacion);
+    return {
+      ultima: filas.find((a) => a.tipo === 'actualizacion') ?? null,
+      cambio: filas.find((a) => a.tipo === 'cambio') ?? null,
+    };
   }
 
-  /** Toma el turno del país. 409 si alguien actualiza este reporte, o si esta persona ya actualiza otro del mismo país */
+  /**
+   * Toma el turno del país. 409 si alguien actualiza este reporte (o cambia
+   * sus días), o si esta persona ya actualiza otro del mismo país. Un cambio
+   * de días llega sin parámetros y con sus pasos ya armados.
+   */
   async crear(
     pais: string,
     usuario: UsuarioAutenticado,
-    parametros: { dias: number; desde: string },
+    parametros: { dias: number; desde: string } | null,
+    cambio?: { total: number; pasos: PasoCds[] },
   ): Promise<ActualizacionCds> {
     const otra = await this.enCurso(pais);
     if (otra) throw this.ocupado(otra);
@@ -181,9 +209,9 @@ export class DatosCdsService {
         inicio: ahora,
         latido: ahora,
         hechas: 0,
-        total: 0,
-        actual: 'Buscando las agendas de los CDs',
-        pasos: [],
+        total: cambio?.total ?? 0,
+        actual: cambio ? null : 'Buscando las agendas de los CDs',
+        pasos: cambio?.pasos ?? [],
         parametros,
       })
       .select('*')
@@ -278,7 +306,8 @@ export class DatosCdsService {
       if (faltaTabla(error)) return [];
       falloSupabase(this.logger, error, 'leer el historial del Reporte de CDs');
     }
-    return ((data ?? []) as FilaActualizacion[]).map(aActualizacion);
+    // Los cambios de días no tienen peticiones que ver: no van al historial
+    return ((data ?? []) as FilaActualizacion[]).map(aActualizacion).filter((a) => a.tipo === 'actualizacion');
   }
 
   /** Una actualización con todas sus peticiones, en orden */
@@ -323,7 +352,8 @@ export class DatosCdsService {
     const { error } = await this.supabase.admin.from('cds_reportes').upsert(
       {
         pais,
-        generado: r.generado,
+        // La versión que ven los paneles: también cambia al cambiar días desde el reporte
+        generado: r.editado && r.editado.en > r.generado ? r.editado.en : r.generado,
         usuario_email: r.usuarioEmail,
         actualizacion_id: r.actualizacionId,
         reporte: r,
@@ -358,6 +388,10 @@ export class DatosCdsService {
   }
 
   private ocupado(a: ActualizacionCds) {
+    if (a.tipo === 'cambio')
+      return new ConflictException(
+        `${a.usuarioEmail ?? 'Otra persona'} está cambiando días del picking de los CDs de ${a.pais} (${a.hechas} de ${a.total}). Cuando termine, podrás actualizar.`,
+      );
     return new ConflictException(
       `${a.usuarioEmail ?? 'Otra persona'} está actualizando el Reporte de CDs de ${a.pais} (${a.hechas} de ${a.total} agendas). Cuando termine, lo verás aquí.`,
     );

@@ -118,13 +118,17 @@ export class PickingService {
    * Cambia el asignado, el activo o los dos de un día (`day`: YYYY-MM-DD o ISO).
    * Lo que no se cambia se queda como está en Ripley. Devuelve el día como
    * estaba, como queda y lo que respondió Ripley.
+   *
+   * `sumar` suma (o resta) al asignado que tiene el día en Ripley en ese
+   * momento, en vez de fijarlo. Con `desactivarEnNegativo`, si el asignado
+   * queda por debajo de lo utilizado el día se manda desactivado.
    */
   async cambiarDia(
     scheduleId: string,
     day: string,
-    cambio: { assigned?: number; active?: boolean },
+    cambio: { assigned?: number; sumar?: number; active?: boolean },
     pais = 'PE',
-    opciones: { sinNegativo?: boolean } = {},
+    opciones: { sinNegativo?: boolean; desactivarEnNegativo?: boolean } = {},
   ): Promise<{ antes: CapacityByDay; despues: CapacityByDay; respuesta: unknown }> {
     // 1. Estado actual: day exacto, occupied, warehouse y servicio
     const actual = await this.obtener(scheduleId, isoToRipleyDate(day), pais);
@@ -143,10 +147,14 @@ export class PickingService {
     }
 
     // Lo que se manda: solo assigned y active provienen del usuario
-    const assigned = cambio.assigned ?? Number(diaActual.assigned ?? 0);
-    const active = cambio.active ?? !!diaActual.active;
+    const assigned =
+      cambio.assigned ??
+      (cambio.sumar !== undefined
+        ? Number(diaActual.assigned ?? 0) + cambio.sumar
+        : Number(diaActual.assigned ?? 0));
     // Ripley no enciende un día en negativo (más utilizado que asignado): se dice antes de mandarlo
     const ocupado = Number(diaActual.occupied ?? 0);
+    const active = opciones.desactivarEnNegativo && assigned < ocupado ? false : (cambio.active ?? !!diaActual.active);
     if (opciones.sinNegativo && active && !diaActual.active && assigned < ocupado)
       throw new BadRequestException(
         `El día está en negativo (${ocupado} utilizado y ${assigned} asignado) y así Ripley no lo activa: sube el asignado a ${ocupado} o más.`,

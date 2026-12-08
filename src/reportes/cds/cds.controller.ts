@@ -10,6 +10,7 @@ import { DatosCdsService } from './datos-cds.service.js';
 import { GuardarConfiguracionCdsDto } from './dto/configuracion-cds.dto.js';
 import { ListarActualizacionesCdsDto, OlvidarIdsCdsDto, ReporteCdsDto } from './dto/reporte-cds.dto.js';
 import { IdsCdsService, idsVigentes } from './ids-cds.service.js';
+import { PickingCdsService } from './picking-cds.service.js';
 
 /**
  * Reporte pivote de uso de capacidad (CD × jornada × día) para un rango de
@@ -24,6 +25,7 @@ export class CdsController {
     private readonly actualizador: ActualizadorCdsService,
     private readonly datos: DatosCdsService,
     private readonly ids: IdsCdsService,
+    private readonly picking: PickingCdsService,
   ) {}
 
   /** GET /reportes/cds?pais=PE&dias=3 → el reporte al momento, sin guardarlo (lo que se usaba antes) */
@@ -74,6 +76,25 @@ export class CdsController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.actualizador.cancelar(query.pais ?? 'PE', id, usuario);
+  }
+
+  /**
+   * PUT /reportes/cds/picking?pais=CL — cambia días del picking de los CDs en
+   * Ripley desde el reporte: `{ cambios: [{ cd, jornada, fecha, asignado? | sumar? | activa? | reasignar? }] }`.
+   * Una capacidad que queda en negativo desactiva el día; un día en negativo no
+   * se activa. Corre en segundo plano como una actualización (toma el turno del
+   * país y se ve su progreso en el estado): responde al momento con la fila en
+   * curso, y cómo salió queda en ella al terminar. 409 si alguien actualiza el
+   * reporte o cambia el picking.
+   */
+  @Auditar('reporte-cd.editar-picking')
+  @Put('picking')
+  async editarPicking(
+    @Usuario() usuario: UsuarioAutenticado,
+    @Query() query: PaisDto,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.picking.editar(query.pais ?? 'PE', body, usuario);
   }
 
   /** GET /reportes/cds/configuracion?pais=PE → qué CDs y qué jornadas forman el reporte */

@@ -41,13 +41,17 @@ function datosFalsos() {
   let n = 0;
   const datos = {
     enCurso: vi.fn(async (pais: string) => filas.find((f) => f.pais === pais && f.estado === 'en_curso') ?? null),
-    ultima: vi.fn(async (pais: string) => filas.filter((f) => f.pais === pais && f.estado !== 'en_curso').at(-1) ?? null),
+    ultimas: vi.fn(async (pais: string) => ({
+      ultima: filas.filter((f) => f.pais === pais && f.estado !== 'en_curso').at(-1) ?? null,
+      cambio: null,
+    })),
     crear: vi.fn(async (pais: string, usuario: { email: string }, parametros: { dias: number; desde: string }) => {
       if (filas.some((f) => f.pais === pais && f.estado === 'en_curso'))
         throw new ConflictException('Alguien ya está actualizando');
       const f: ActualizacionCds = {
         id: `a${++n}`,
         pais,
+        tipo: 'actualizacion',
         estado: 'en_curso',
         usuarioEmail: usuario.email,
         inicio: new Date().toISOString(),

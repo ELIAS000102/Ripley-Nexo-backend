@@ -60,7 +60,7 @@ export async function otrosReportesEnCurso(
         const { data, error } = await supabase
           .from(TABLAS[reporte].tabla)
           .select(
-            reporte === 'st'
+            reporte !== 'g12'
               ? 'usuario_id, usuario_email, inicio, latido, pasos'
               : 'usuario_id, usuario_email, inicio, latido',
           )
@@ -70,7 +70,7 @@ export async function otrosReportesEnCurso(
         return (data as unknown as Fila[])
           .filter((f) => Date.now() - new Date(f.latido ?? f.inicio).getTime() <= SIN_LATIDO_MS)
           .map((viva) => {
-            // En el ST, un cambio de días de RT o DT desde el reporte usa el mismo turno
+            // En el ST y en el de CDs, un cambio de días del picking desde el reporte usa el mismo turno
             const cambio = (viva.pasos ?? []).some((p) => p?.clave?.startsWith('cambio:'));
             return {
               reporte,

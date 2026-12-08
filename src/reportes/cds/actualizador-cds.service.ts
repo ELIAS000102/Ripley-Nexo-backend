@@ -17,8 +17,11 @@ export const DIAS_POR_DEFECTO = 3;
 
 /** Lo que el panel pregunta cada pocos segundos: barato, sin el reporte */
 export interface EstadoCds {
+  /** Una actualización o un cambio de días del picking (`tipo`): uno a la vez por país */
   enCurso: ActualizacionCds | null;
   ultima: ActualizacionCds | null;
+  /** El último cambio de días del picking que terminó: con él se avisa cómo salió */
+  cambio: ActualizacionCds | null;
   /** Cuándo se generó el reporte guardado: si cambia, el panel lo vuelve a pedir */
   version: string | null;
   /** Otro reporte del mismo país (el G12 o el ST) que actualiza quien pregunta: mientras tanto esa persona no puede actualizar este */
@@ -110,13 +113,13 @@ export class ActualizadorCdsService {
     const guardado = this.estados.get(pais);
     if (guardado && guardado.hasta > Date.now()) return guardado.promesa;
     const promesa = (async () => {
-      const [enCurso, ultima, version, otros] = await Promise.all([
+      const [enCurso, { ultima, cambio }, version, otros] = await Promise.all([
         this.datos.enCurso(pais),
-        this.datos.ultima(pais),
+        this.datos.ultimas(pais),
         this.datos.versionReporte(pais),
         otrosReportesEnCurso(this.supabase.admin, pais, 'cds'),
       ]);
-      return { enCurso, ultima, version, otros };
+      return { enCurso, ultima, cambio, version, otros };
     })();
     this.estados.set(pais, { hasta: Date.now() + ESTADO_MS, promesa });
     promesa.catch(() => this.estados.delete(pais));
