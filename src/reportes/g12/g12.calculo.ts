@@ -352,6 +352,20 @@ export const SUBFLUJOS_ORACLE_POR_DEFECTO: Record<string, string[]> = {
   '90 min': ['Serv. 90min'],
   // "SD_RM - 1er Turno", "SD_RM - 2do Turno"…: todos los turnos del Same Day de Lima
   'same day': ['SD_RM*'],
+  // Desde el 2026-12-11 la consulta lo manda por sucursal ("Big Ticket Lima 1401"…); por el
+  // prefijo también entra el "Big Ticket Lima" de un Excel de carga de antes
+  'big ticket lima': ['Big Ticket Lima*'],
+};
+
+/** Las sucursales del Big Ticket Lima en el Oracle: BT Lima (DC) y VEV Lima (BT_RM) */
+export const SUCURSALES_BT_LIMA = ['1401', '1402', '1403', '1801', '1802', '1803'];
+
+/**
+ * Los SUB_FLUJO que el detalle de una fila enseña siempre, aunque ese día no
+ * tengan unidades: las seis sucursales del Big Ticket Lima.
+ */
+export const DESGLOSE_ORACLE_POR_DEFECTO: Record<string, string[]> = {
+  'big ticket lima': SUCURSALES_BT_LIMA.map((s) => `Big Ticket Lima ${s}`),
 };
 
 const claveOracle = (s: string) => s.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -403,10 +417,21 @@ export function aplicarUnidadesOracle(
     const que = suyos.length
       ? `suma ${suyos.map((n) => `«${n}»`).join(', ')}`
       : `no hay ningún SUB_FLUJO ${patrones.map((p) => `«${p}»`).join(', ')}`;
+    // El detalle por SUB_FLUJO en la fecha de la fila (2026-12-11: el BT Lima por sucursal en "Por CD")
+    const fijos = DESGLOSE_ORACLE_POR_DEFECTO[claveOracle(f.nombre)] ?? [];
+    const desgloseOracle = [...new Set([...fijos, ...suyos])].map((subFlujo) => ({
+      subFlujo,
+      unidades: f.fecha
+        ? unidades
+            .filter((x) => x.fecha === f.fecha && claveOracle(x.subFlujo) === claveOracle(subFlujo))
+            .reduce((t, x) => t + (Number(x.unidades) || 0), 0)
+        : 0,
+    }));
     return {
       ...f,
       unidades: u,
       subFlujosOracle: suyos,
+      desgloseOracle,
       porcentaje: porcentaje(u, f.capacidad),
       detalle: {
         ...f.detalle,

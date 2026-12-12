@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { CLAVES_COMPONENTES } from '../../../src/reportes/g12/g12.componentes.js';
+import { COMPONENTES_G12 } from '../../../src/reportes/g12/g12.componentes.js';
+
+/** Los que se configuran: los derivados (Site to store SG) no se guardan */
+const CONFIGURABLES = COMPONENTES_G12.map((c) => c.clave);
 import { configuracionVacia, normalizarConfiguracion } from '../../../src/reportes/g12/g12.validacion.js';
 
 /** Lo que se guarda: limpio, comprobado y con todos los errores de una vez */
@@ -9,7 +12,7 @@ const sim = { servicio: 'rt', metodo: 'rt', operador: '20027', region: 'Lima', d
 describe('La configuración del G12', () => {
   it('vacía, trae todos los cuadros sin filas y el resumen de siempre', () => {
     const v = configuracionVacia();
-    expect(v.componentes.map((c) => c.clave)).toEqual(CLAVES_COMPONENTES);
+    expect(v.componentes.map((c) => c.clave)).toEqual(CONFIGURABLES);
     expect(v.resumen.map((l) => l.nombre)).toEqual(['Despacho a domicilio', 'Retiro en tienda', 'Retiro cercano']);
   });
 
@@ -31,7 +34,7 @@ describe('La configuración del G12', () => {
       fila: 'San Isidro',
       campos: { ...sim, servicio: 'RT', metodo: 'RT' },
     });
-    expect(configuracion.componentes).toHaveLength(CLAVES_COMPONENTES.length);
+    expect(configuracion.componentes).toHaveLength(CONFIGURABLES.length);
   });
 
   it('en Site to store no se guarda la muestra: SE decide por la agenda de cada tienda', () => {
@@ -167,7 +170,8 @@ describe('Al guardar la configuración, qué tablas dejan de valer', () => {
     const conOracle = structuredClone(antes);
     conOracle.componentes.find((c) => c.clave === 'dd_lima')!.filas[0].oracle = ['Centralizado MailAmericas', 'Mail*'];
     expect(cuadrosCambiados(antes, conOracle)).toEqual([]);
-  });
+    // El import en frío del servicio (Nest entero) tarda; con todo el G12 a la vez pasaba de 5 s
+  }, 20_000);
 
   it('los sub-flujos del Oracle solo van en Despacho domicilio, sin repetir y sin un "*" suelto', async () => {
     const { configuracionVacia, normalizarConfiguracion } = await import('../../../src/reportes/g12/g12.validacion.js');

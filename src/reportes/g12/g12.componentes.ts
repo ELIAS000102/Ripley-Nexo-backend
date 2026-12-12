@@ -33,6 +33,14 @@ export interface DefinicionComponente {
    * (decisión del usuario, 2026-11-24).
    */
   simularSiAgenda?: { servicio: string; tipo: 'picking' | 'recepcion' };
+  /**
+   * Site to store GV (SG), el site to store de gran volumen del CD Aldeas
+   * (2026-12-11): se configura en su propio apartado. Mientras la configuración
+   * guardada no lo trae (las de antes), sale **propuesto** (`g12.derivados.ts`):
+   * la simulación ST de cada tienda con el servicio SG y su recepción SG de
+   * Solicitudes. Al guardar se queda lo que haya en el editor.
+   */
+  semilla?: { de: ClaveComponente; cluster: 'LIMA' | 'PROVINCIA'; servicio: string };
 }
 
 export const COMPONENTES_G12: DefinicionComponente[] = [
@@ -89,6 +97,22 @@ export const COMPONENTES_G12: DefinicionComponente[] = [
     receta: 'primer_dia',
     tipos: ['picking'],
     soloLaborables: true,
+  },
+  {
+    clave: 'sg_lima',
+    titulo: 'Site to store GV (SG) - Lima',
+    receta: 'simulada',
+    tipos: ['simulacion', 'recepcion'],
+    prioridad: ['SG'],
+    semilla: { de: 'sts_lima', cluster: 'LIMA', servicio: 'SG' },
+  },
+  {
+    clave: 'sg_provincia',
+    titulo: 'Site to store GV (SG) - Provincia',
+    receta: 'simulada',
+    tipos: ['simulacion', 'recepcion'],
+    prioridad: ['SG'],
+    semilla: { de: 'sts_provincia', cluster: 'PROVINCIA', servicio: 'SG' },
   },
 ];
 

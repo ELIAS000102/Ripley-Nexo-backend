@@ -23,7 +23,9 @@ export type ClaveComponente =
   | 'sts_provincia'
   | 'dd_troncal'
   | 'retiro_cercano'
-  | 'se_express';
+  | 'se_express'
+  | 'sg_lima'
+  | 'sg_provincia';
 
 /**
  * Qué hace un bloque:
@@ -396,6 +398,12 @@ export interface FilaReporteG12 {
   unidades: number | null;
   /** DD Lima: los SUB_FLUJO del Oracle que sumó esta fila (los que encajan con su configuración, de cualquier día) */
   subFlujosOracle?: string[];
+  /**
+   * DD Lima: las unidades de cada SUB_FLUJO en la fecha de la fila (2026-12-11).
+   * En el Big Ticket Lima, sus seis sucursales siempre ("Big Ticket Lima 1401"…),
+   * aunque no tengan unidades; suman las unidades de la fila.
+   */
+  desgloseOracle?: Array<{ subFlujo: string; unidades: number }>;
   capacidad: number | null;
   /** Utilizado sobre asignado, en entero; null sin capacidad */
   porcentaje: number | null;

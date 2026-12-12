@@ -402,8 +402,8 @@ describe('Guardar e importar el grupo de cada cuadro', () => {
       .map((i) => (hoja.getRow(i + 1).values as unknown[]).slice(1))
       .find((v) => v[0] === 'Pickup in store - Lima');
     expect(pickup).toEqual(['Pickup in store - Lima', 'Matriz ST']);
-    // Solo los cuadros con simulación
-    expect(hoja.rowCount).toBe(1 + 7);
+    // Solo los cuadros con simulación (con los dos de la Site to store GV, 2026-12-11)
+    expect(hoja.rowCount).toBe(1 + 9);
 
     const importada = await configuracion.importar(xlsx, 'PE');
     expect(importada.errores).toEqual([]);
@@ -457,6 +457,8 @@ describe('El apartado Lead Time', () => {
       'sts_lima',
       'sts_provincia',
       'dd_troncal',
+      'sg_lima',
+      'sg_provincia',
     ]);
     const pickup = r.cuadros.find((c) => c.clave === 'pickup_lima')!;
     expect(pickup.grupo).toEqual({ id: GRUPO_MATRIZ, nombre: 'Matriz ST', tipo: 'matriz' });

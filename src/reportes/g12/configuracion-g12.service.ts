@@ -9,10 +9,11 @@ import { ConfiguracionReportesService } from '../comun/configuracion-reportes.se
 import { configuracionAXlsx, xlsxAConfiguracion } from './configuracion-xlsx.js';
 import { CuadrosG12Service } from './cuadros-g12.service.js';
 import { HistorialG12Service } from './historial-g12.service.js';
-import { COMPONENTE_ORACLE, definicionDe } from './g12.componentes.js';
+import { COMPONENTE_ORACLE, COMPONENTES_G12, definicionDe } from './g12.componentes.js';
 import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { SUBFLUJOS_ORACLE_POR_DEFECTO } from './g12.calculo.js';
 import { configuracionVacia, normalizarConfiguracion } from './g12.validacion.js';
+import { conCuadrosPropuestos, proponer } from './g12.derivados.js';
 import type { GuardarConfiguracionG12Dto } from './dto/g12.dto.js';
 import type { ClaveComponente, ConfiguracionG12 } from './interfaces/g12.interface.js';
 
@@ -118,6 +119,12 @@ export class ConfiguracionG12Service {
     const leida = await xlsxAConfiguracion(contenido);
     const { configuracion, errores } = normalizarConfiguracion(leida.configuracion);
     const completa = completar(configuracion, false);
+    // Un Excel de antes del 2026-12-11 no trae la Site to store GV: sale propuesta, no vacía
+    for (const def of COMPONENTES_G12.filter((d) => d.semilla)) {
+      if (leida.configuracion.componentes?.some((c) => c.clave === def.clave)) continue;
+      const i = completa.componentes.findIndex((c) => c.clave === def.clave);
+      completa.componentes[i] = proponer(def, completa);
+    }
     // Los grupos de Lead time van por nombre: aquí, a su id. Sin la hoja, el panel conserva los del editor
     if (leida.gruposLeadtime) {
       const grupos = await this.gruposDeLeadtime(pais);
@@ -216,7 +223,7 @@ export class ConfiguracionG12Service {
 
 /** Los cuadros cuyas filas o bloques cambiaron; el resumen no cuenta, se calcula al armar el reporte */
 export function cuadrosCambiados(anterior: ConfiguracionG12 | null, nueva: ConfiguracionG12): ClaveComponente[] {
-  // La de antes pasa por la misma limpieza, para comparar igual con igual
+  // La de antes pasa por la misma limpieza, para comparar igual con igual (con la SG propuesta, si no la tenía)
   const antes = normalizarConfiguracion(completar(anterior)).configuracion;
   // Los sub-flujos del Oracle de una fila tampoco: se aplican al leer el reporte, no hace falta volver a Ripley
   const forma = (c: ConfiguracionG12['componentes'][number] | undefined) =>
@@ -227,15 +234,17 @@ export function cuadrosCambiados(anterior: ConfiguracionG12 | null, nueva: Confi
 }
 
 /**
- * Lo guardado antes de añadir un cuadro nuevo no lo trae: se completa vacío. Las
+ * Lo guardado antes de añadir un cuadro nuevo no lo trae: se completa vacío, o
+ * propuesto si tiene semilla (Site to store GV, con la ST y las Solicitudes). Las
  * Solicitudes, con sus valores por defecto, salvo que se pida no hacerlo (al importar).
  */
 export function completar(guardada: ConfiguracionG12 | null, conSolicitudes = true): ConfiguracionG12 {
   const vacia = configuracionVacia();
   const solicitudes = guardada?.solicitudes ?? (conSolicitudes ? solicitudesVacias() : undefined);
   if (!guardada) return { ...vacia, ...(solicitudes ? { solicitudes } : {}) };
+  const conPropuestos = conCuadrosPropuestos({ ...guardada, componentes: guardada.componentes ?? [] });
   return {
-    componentes: vacia.componentes.map((c) => guardada.componentes?.find((g) => g.clave === c.clave) ?? c),
+    componentes: vacia.componentes.map((c) => conPropuestos.componentes.find((g) => g.clave === c.clave) ?? c),
     resumen: guardada.resumen ?? vacia.resumen,
     ...(solicitudes ? { solicitudes } : {}),
   };
