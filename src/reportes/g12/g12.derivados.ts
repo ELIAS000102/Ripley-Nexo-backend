@@ -15,7 +15,9 @@ import type { ComponenteG12, ConfiguracionG12, ItemG12 } from './interfaces/g12.
  * - **Recepción**: la agenda SG de Solicitudes (código, servicio y agenda).
  *
  * Lo mismo el DD Courrier BT (2026-12-11), con sus filas por defecto
- * (`filasPorDefecto`, una por OPL) y sin ítems: los pone el usuario.
+ * (`filasPorDefecto`, una por OPL) y sin ítems: los pone el usuario; y el
+ * picking del CD Aldeas (2026-12-12), con sus dos jornadas ya configuradas
+ * (`bloquesPorDefecto`: almacén 20096, servicios S y SG).
  *
  * Solo los cuadros con `semilla` o `filasPorDefecto` que **no están** en lo
  * guardado: uno guardado, aunque sea vacío, se queda como está.
@@ -34,7 +36,11 @@ const igual = (a: unknown, b: unknown) => codigoDe(a).toUpperCase() === codigoDe
 /** El cuadro propuesto: sus filas por defecto, o (la SG) con la ST y las recepciones SG de Solicitudes */
 export function proponer(def: DefinicionComponente, config: ConfiguracionG12): ComponenteG12 {
   if (!def.semilla)
-    return { clave: def.clave, filas: (def.filasPorDefecto ?? []).map((nombre) => ({ nombre })), bloques: [] };
+    return {
+      clave: def.clave,
+      filas: (def.filasPorDefecto ?? []).map((nombre) => ({ nombre })),
+      bloques: structuredClone(def.bloquesPorDefecto ?? []),
+    };
   const { de, cluster, servicio } = def.semilla;
   const vacio: ComponenteG12 = { clave: def.clave, filas: [], bloques: [] };
 

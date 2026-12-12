@@ -39,7 +39,7 @@ function configuracion(stLima: ComponenteG12, agendas: AgendaSolicitudG12[]): Co
   return {
     ...base,
     componentes: base.componentes
-      .filter((c) => !c.clave.startsWith('sg_') && c.clave !== 'dd_courier_bt')
+      .filter((c) => !c.clave.startsWith('sg_') && !['dd_courier_bt', 'picking_aldeas'].includes(c.clave))
       .map((c) => (c.clave === 'sts_lima' ? stLima : c)),
     solicitudes: { umbrales: { picking: 0.5, recepcion: 0.6, despacho: 0.6 }, ventanas: {} as never, agendas },
   };
@@ -220,6 +220,31 @@ describe('DD Courrier BT: un cuadro con sus 26 OPL (2026-12-11)', () => {
     const propio = { clave: 'dd_courier_bt' as const, filas: [{ nombre: '1404 - BT Lima Urbano Perif' }], bloques: [] };
     const guardada = { ...base, componentes: [...base.componentes, propio] };
     expect(completar(guardada).componentes.find((x) => x.clave === 'dd_courier_bt')).toEqual(propio);
+  });
+});
+
+describe('Picking CD Aldeas: jornadas S y SG (2026-12-12)', () => {
+  it('es un cuadro de picking que toma el primer día con cupo', () => {
+    expect(definicionDe('picking_aldeas')).toMatchObject({ receta: 'primer_dia', tipos: ['picking'] });
+  });
+
+  it('sale propuesto con sus dos jornadas en el almacén 20096 y pasa la validación', () => {
+    const c = completar(configuracion(stLima, []));
+    const picking = c.componentes.find((x) => x.clave === 'picking_aldeas')!;
+    expect(picking.filas).toEqual([{ nombre: 'Jornada S' }, { nombre: 'Jornada SG' }]);
+    expect(picking.bloques).toEqual([
+      expect.objectContaining({
+        tipo: 'picking',
+        items: [
+          { fila: 'Jornada S', campos: { codigo: '20096', servicio: 'S' } },
+          { fila: 'Jornada SG', campos: { codigo: '20096', servicio: 'SG' } },
+        ],
+      }),
+    ]);
+    expect(normalizarConfiguracion({ ...c, resumen: [] }).errores).toEqual([]);
+    // Es una copia: cambiarla no toca la definición
+    picking.bloques[0].items[0].campos.servicio = 'X';
+    expect(definicionDe('picking_aldeas').bloquesPorDefecto![0].items[0].campos.servicio).toBe('S');
   });
 });
 

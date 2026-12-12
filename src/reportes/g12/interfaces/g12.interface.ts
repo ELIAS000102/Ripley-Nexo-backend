@@ -23,6 +23,7 @@ export type ClaveComponente =
   | 'sts_provincia'
   | 'dd_troncal'
   | 'dd_courier_bt'
+  | 'picking_aldeas'
   | 'retiro_cercano'
   | 'se_express'
   | 'sg_lima'

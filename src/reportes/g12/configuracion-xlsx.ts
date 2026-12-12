@@ -147,6 +147,7 @@ const COLOR_CUADRO: Record<ClaveComponente, string> = {
   se_express: 'FF7030A0',
   dd_troncal: 'FFC0504D',
   dd_courier_bt: 'FFC0504D',
+  picking_aldeas: 'FF4BACC6',
   retiro_cercano: 'FF2E9BBD',
   // No se configuran (salen solos), pero el tipo los pide: el Excel de una actualización sí los trae
   sg_lima: 'FF7030A0',

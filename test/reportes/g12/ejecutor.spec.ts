@@ -44,6 +44,16 @@ const LIMA = {
   ],
 };
 
+/**
+ * Estas configuraciones son de antes del picking del CD Aldeas (2026-12-12),
+ * que sin guardar sale propuesto con sus dos ítems y se generaría también: se
+ * guarda vacío para que cada prueba pida solo lo suyo.
+ */
+const conPickingGuardado = (c: ConfiguracionG12): ConfiguracionG12 =>
+  c.componentes.some((x) => x.clave === 'picking_aldeas')
+    ? c
+    : { ...c, componentes: [...c.componentes, { clave: 'picking_aldeas', filas: [], bloques: [] }] };
+
 function montar(
   opciones: {
     fechas?: Record<string, string | null>;
@@ -170,7 +180,15 @@ function montar(
   // Supabase en memoria: la configuración, lo guardado para todos y el historial con su turno
   const tablas: Record<string, Fila[]> = {
     reportes: opciones.config
-      ? [{ tipo: 'g12', pais: 'PE', configuracion: opciones.config, actualizado_por: 'u@r.pe', actualizado_en: 'x' }]
+      ? [
+          {
+            tipo: 'g12',
+            pais: 'PE',
+            configuracion: conPickingGuardado(opciones.config),
+            actualizado_por: 'u@r.pe',
+            actualizado_en: 'x',
+          },
+        ]
       : [],
   };
   const supabase = supabaseEnMemoria(tablas);

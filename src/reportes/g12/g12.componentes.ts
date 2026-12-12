@@ -1,4 +1,10 @@
-import type { ClaveComponente, LineaResumenG12, RecetaG12, TipoBloqueG12 } from './interfaces/g12.interface.js';
+import type {
+  BloqueG12,
+  ClaveComponente,
+  LineaResumenG12,
+  RecetaG12,
+  TipoBloqueG12,
+} from './interfaces/g12.interface.js';
 
 /**
  * La forma de la plantilla del G12: qué cuadros tiene, cómo se calcula cada
@@ -47,6 +53,8 @@ export interface DefinicionComponente {
    * Courrier BT, 2026-12-11).
    */
   filasPorDefecto?: string[];
+  /** Y sus bloques, si se saben (el picking del CD Aldeas: su almacén y su servicio) */
+  bloquesPorDefecto?: BloqueG12[];
 }
 
 /**
@@ -160,6 +168,24 @@ export const COMPONENTES_G12: DefinicionComponente[] = [
     receta: 'simulada',
     tipos: ['simulacion', 'despacho', 'capacidad'],
     filasPorDefecto: FILAS_DD_COURIER_BT,
+  },
+  {
+    // El consumo de picking del CD Aldeas (20096) en sus jornadas S y SG (2026-12-12): sale en "Por CD"
+    clave: 'picking_aldeas',
+    titulo: 'Picking CD Aldeas',
+    receta: 'primer_dia',
+    tipos: ['picking'],
+    filasPorDefecto: ['Jornada S', 'Jornada SG'],
+    bloquesPorDefecto: [
+      {
+        tipo: 'picking',
+        nota: 'Picking S y SG del CD Aldeas (Iskay)',
+        items: [
+          { fila: 'Jornada S', campos: { codigo: '20096', servicio: 'S' } },
+          { fila: 'Jornada SG', campos: { codigo: '20096', servicio: 'SG' } },
+        ],
+      },
+    ],
   },
 ];
 
