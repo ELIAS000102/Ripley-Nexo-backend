@@ -6,7 +6,7 @@ import {
   subFlujosSinFila,
   SUCURSALES_BT_LIMA,
 } from '../../../src/reportes/g12/g12.calculo.js';
-import { CLAVES_COMPONENTES, definicionDe } from '../../../src/reportes/g12/g12.componentes.js';
+import { CLAVES_COMPONENTES, definicionDe, FILAS_DD_COURIER_BT } from '../../../src/reportes/g12/g12.componentes.js';
 import { configuracionVacia, normalizarConfiguracion } from '../../../src/reportes/g12/g12.validacion.js';
 import type {
   AgendaSolicitudG12,
@@ -39,7 +39,7 @@ function configuracion(stLima: ComponenteG12, agendas: AgendaSolicitudG12[]): Co
   return {
     ...base,
     componentes: base.componentes
-      .filter((c) => !c.clave.startsWith('sg_'))
+      .filter((c) => !c.clave.startsWith('sg_') && c.clave !== 'dd_courier_bt')
       .map((c) => (c.clave === 'sts_lima' ? stLima : c)),
     solicitudes: { umbrales: { picking: 0.5, recepcion: 0.6, despacho: 0.6 }, ventanas: {} as never, agendas },
   };
@@ -190,6 +190,36 @@ describe('Site to store GV (SG): su apartado en la configuración', () => {
     const cambiada = structuredClone(igual);
     cambiada.componentes.find((c) => c.clave === 'sg_lima')!.bloques[1].items[0].campos.agenda = 'Otra agenda SG';
     expect(cuadrosCambiados(antes, cambiada)).toEqual(['sg_lima']);
+  });
+});
+
+describe('DD Courrier BT: un cuadro con sus 26 OPL (2026-12-11)', () => {
+  it('es configurable, como el DD troncal: simulación, despacho y capacidad', () => {
+    expect(CLAVES_COMPONENTES).toContain('dd_courier_bt');
+    expect(definicionDe('dd_courier_bt')).toMatchObject({
+      titulo: 'DD Courrier BT',
+      receta: 'simulada',
+      tipos: ['simulacion', 'despacho', 'capacidad'],
+    });
+  });
+
+  it('una configuración guardada sin él lo trae con las 26 filas, en orden y sin ítems', () => {
+    const c = completar(configuracion(stLima, []));
+    const courier = c.componentes.find((x) => x.clave === 'dd_courier_bt')!;
+    expect(courier.filas).toHaveLength(26);
+    expect(courier.filas[0]).toEqual({ nombre: '1404 - BT Lima Urbano Perif' });
+    expect(courier.filas.at(-1)).toEqual({ nombre: '1920 - BT San Martin Urbano' });
+    expect(new Set(FILAS_DD_COURIER_BT).size).toBe(26);
+    expect(courier.bloques).toEqual([]);
+    // Pasa la validación tal cual: se guarda con "Guardar"
+    expect(normalizarConfiguracion({ ...c, resumen: [] }).errores).toEqual([]);
+  });
+
+  it('una vez guardado, se queda como esté', () => {
+    const base = configuracion(stLima, []);
+    const propio = { clave: 'dd_courier_bt' as const, filas: [{ nombre: '1404 - BT Lima Urbano Perif' }], bloques: [] };
+    const guardada = { ...base, componentes: [...base.componentes, propio] };
+    expect(completar(guardada).componentes.find((x) => x.clave === 'dd_courier_bt')).toEqual(propio);
   });
 });
 

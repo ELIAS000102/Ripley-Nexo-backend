@@ -41,7 +41,46 @@ export interface DefinicionComponente {
    * Solicitudes. Al guardar se queda lo que haya en el editor.
    */
   semilla?: { de: ClaveComponente; cluster: 'LIMA' | 'PROVINCIA'; servicio: string };
+  /**
+   * Las filas con las que sale propuesto mientras la configuración guardada no
+   * lo trae, sin ítems: sus agendas y simulaciones las pone el usuario (DD
+   * Courrier BT, 2026-12-11).
+   */
+  filasPorDefecto?: string[];
 }
+
+/**
+ * Los operadores (OPL) del courier de Big Ticket a provincia, uno por fila: el
+ * código y su nombre en Ripley, tal como los dio el usuario (2026-12-11).
+ */
+export const FILAS_DD_COURIER_BT = [
+  '1404 - BT Lima Urbano Perif',
+  '1431 - BT Apurimac',
+  '1433 - BT Cusco Andes',
+  '1438 - BT Pasco',
+  '1440 - BT Moquegua Perif.',
+  '1441 - Madre deDios BT Ande',
+  '1446 - BT Chiclayo Perif.',
+  '1470 - BT Chimbote Perif.',
+  '1473 - BT Huancayo Perif.',
+  '1474 - BT Huanuco Andes',
+  '1475 - BT Ayacucho Andes',
+  '1478 - BT Cajamarca Andes',
+  '1481 - BT Ica Perif. Andes',
+  '1482 - BT Trujillo Perif.',
+  '1486 - BT Pucallpa',
+  '1494 - BT Tumbes',
+  '1496 - BT IQUITOS MULTIMOD',
+  '1497 - BT Puno Periferia',
+  '1901 - BT Amazonas Urbano',
+  '1902 - BT Chimbote Urbano',
+  '1904 - BT Arequipa Urbano',
+  '1912 - BT Trujillo Urbano',
+  '1915 - BT Cajamarca Urbano',
+  '1918 - BT Piura Urbano',
+  '1919 - BT Juliaca Urbano',
+  '1920 - BT San Martin Urbano',
+];
 
 export const COMPONENTES_G12: DefinicionComponente[] = [
   {
@@ -113,6 +152,14 @@ export const COMPONENTES_G12: DefinicionComponente[] = [
     tipos: ['simulacion', 'recepcion'],
     prioridad: ['SG'],
     semilla: { de: 'sts_provincia', cluster: 'PROVINCIA', servicio: 'SG' },
+  },
+  {
+    // El despacho a domicilio de Big Ticket a provincia por courier, del CD Aldeas: sale en "Por CD"
+    clave: 'dd_courier_bt',
+    titulo: 'DD Courrier BT',
+    receta: 'simulada',
+    tipos: ['simulacion', 'despacho', 'capacidad'],
+    filasPorDefecto: FILAS_DD_COURIER_BT,
   },
 ];
 

@@ -14,11 +14,16 @@ import type { ComponenteG12, ConfiguracionG12, ItemG12 } from './interfaces/g12.
  *   operador), igual, con el servicio SG.
  * - **Recepción**: la agenda SG de Solicitudes (código, servicio y agenda).
  *
- * Solo los cuadros con `semilla` que **no están** en lo guardado: uno guardado,
- * aunque sea vacío, se queda como está.
+ * Lo mismo el DD Courrier BT (2026-12-11), con sus filas por defecto
+ * (`filasPorDefecto`, una por OPL) y sin ítems: los pone el usuario.
+ *
+ * Solo los cuadros con `semilla` o `filasPorDefecto` que **no están** en lo
+ * guardado: uno guardado, aunque sea vacío, se queda como está.
  */
+export const sePropone = (d: DefinicionComponente) => !!d.semilla || !!d.filasPorDefecto?.length;
+
 export function conCuadrosPropuestos(guardada: ConfiguracionG12): ConfiguracionG12 {
-  const faltan = COMPONENTES_G12.filter((d) => d.semilla && !guardada.componentes.some((c) => c.clave === d.clave));
+  const faltan = COMPONENTES_G12.filter((d) => sePropone(d) && !guardada.componentes.some((c) => c.clave === d.clave));
   if (!faltan.length) return guardada;
   return { ...guardada, componentes: [...guardada.componentes, ...faltan.map((d) => proponer(d, guardada))] };
 }
@@ -26,9 +31,11 @@ export function conCuadrosPropuestos(guardada: ConfiguracionG12): ConfiguracionG
 const codigoDe = (v: unknown) => String(v ?? '').trim();
 const igual = (a: unknown, b: unknown) => codigoDe(a).toUpperCase() === codigoDe(b).toUpperCase();
 
-/** El cuadro propuesto, con la ST y las recepciones SG de Solicitudes */
+/** El cuadro propuesto: sus filas por defecto, o (la SG) con la ST y las recepciones SG de Solicitudes */
 export function proponer(def: DefinicionComponente, config: ConfiguracionG12): ComponenteG12 {
-  const { de, cluster, servicio } = def.semilla!;
+  if (!def.semilla)
+    return { clave: def.clave, filas: (def.filasPorDefecto ?? []).map((nombre) => ({ nombre })), bloques: [] };
+  const { de, cluster, servicio } = def.semilla;
   const vacio: ComponenteG12 = { clave: def.clave, filas: [], bloques: [] };
 
   const recepciones = (config.solicitudes?.agendas ?? []).filter(

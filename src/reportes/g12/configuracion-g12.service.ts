@@ -13,7 +13,7 @@ import { COMPONENTE_ORACLE, COMPONENTES_G12, definicionDe } from './g12.componen
 import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { SUBFLUJOS_ORACLE_POR_DEFECTO } from './g12.calculo.js';
 import { configuracionVacia, normalizarConfiguracion } from './g12.validacion.js';
-import { conCuadrosPropuestos, proponer } from './g12.derivados.js';
+import { conCuadrosPropuestos, proponer, sePropone } from './g12.derivados.js';
 import type { GuardarConfiguracionG12Dto } from './dto/g12.dto.js';
 import type { ClaveComponente, ConfiguracionG12 } from './interfaces/g12.interface.js';
 
@@ -119,8 +119,8 @@ export class ConfiguracionG12Service {
     const leida = await xlsxAConfiguracion(contenido);
     const { configuracion, errores } = normalizarConfiguracion(leida.configuracion);
     const completa = completar(configuracion, false);
-    // Un Excel de antes del 2026-12-11 no trae la Site to store GV: sale propuesta, no vacía
-    for (const def of COMPONENTES_G12.filter((d) => d.semilla)) {
+    // Un Excel de antes del 2026-12-11 no trae la Site to store GV ni el DD Courrier BT: salen propuestos, no vacíos
+    for (const def of COMPONENTES_G12.filter(sePropone)) {
       if (leida.configuracion.componentes?.some((c) => c.clave === def.clave)) continue;
       const i = completa.componentes.findIndex((c) => c.clave === def.clave);
       completa.componentes[i] = proponer(def, completa);
