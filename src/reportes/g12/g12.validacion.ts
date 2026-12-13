@@ -32,7 +32,12 @@ type Entrada = {
       tipo: string;
       nota?: string;
       muestra?: boolean;
-      items?: Array<{ fila: string; nota?: string; campos?: Record<string, unknown> }>;
+      items?: Array<{
+        fila: string;
+        nota?: string;
+        campos?: Record<string, unknown>;
+        ajustes?: Record<string, unknown>;
+      }>;
     }>;
   }>;
   resumen?: Array<{ nombre: string; partes?: Array<{ componente: string; fila?: string }> }>;
@@ -83,11 +88,57 @@ function limpiarCampos(tipo: TipoBloqueG12, campos: Record<string, unknown>, don
     salida[c.clave] = c.mayus ? texto.toUpperCase() : texto;
   }
 
-  if (tipo === 'capacidad' && !Object.keys(salida).length) {
-    errores.push(`${donde}: escribe el cupo de al menos un día de la semana.`);
-  }
-
   return salida;
+}
+
+const FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const fechaValida = (f: string) => FECHA.test(f) && new Date(`${f}T12:00:00Z`).toISOString().slice(0, 10) === f;
+
+/**
+ * Los ajustes por fecha de un cupo a mano: fecha válida y entero de 0 en
+ * adelante. Uno vacío se quita (vuelve al cupo de su día de la semana).
+ */
+function limpiarAjustes(ajustes: Record<string, unknown> | undefined, donde: string, errores: string[]) {
+  const salida: Record<string, number> = {};
+  for (const [crudo, valor] of Object.entries(ajustes ?? {})) {
+    const fecha = crudo.trim();
+    if (valor === undefined || valor === null || (typeof valor === 'string' && valor.trim() === '')) continue;
+    if (!fechaValida(fecha)) {
+      errores.push(`${donde}: "${crudo}" no es una fecha (AAAA-MM-DD).`);
+      continue;
+    }
+    const n = Number(valor);
+    if (!Number.isInteger(n) || n < 0) {
+      errores.push(`${donde}: el cupo del ${fecha} tiene que ser un entero de 0 en adelante.`);
+      continue;
+    }
+    salida[fecha] = n;
+  }
+  if (Object.keys(salida).length > LIMITES_G12.ajustesPorItem)
+    errores.push(`${donde}: son demasiadas fechas con su propio cupo (máximo ${LIMITES_G12.ajustesPorItem}).`);
+  return Object.fromEntries(Object.entries(salida).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/**
+ * Sin los ajustes de cupo de antes de `hoy` (AAAA-MM-DD del país): ya no se
+ * aplican a ningún día y no deben arrastrarse. Devuelve una copia.
+ */
+export function sinAjustesVencidos(config: ConfiguracionG12, hoy: string): ConfiguracionG12 {
+  return {
+    ...config,
+    componentes: config.componentes.map((c) => ({
+      ...c,
+      bloques: c.bloques.map((b) => ({
+        ...b,
+        items: b.items.map((it) => {
+          if (!it.ajustes) return it;
+          const vigentes = Object.fromEntries(Object.entries(it.ajustes).filter(([f]) => f >= hoy));
+          const { ajustes: _viejos, ...resto } = it;
+          return Object.keys(vigentes).length ? { ...resto, ajustes: vigentes } : resto;
+        }),
+      })),
+    })),
+  };
 }
 
 export function normalizarConfiguracion(entrada: Entrada): { configuracion: ConfiguracionG12; errores: string[] } {
@@ -206,8 +257,14 @@ export function normalizarConfiguracion(entrada: Entrada): { configuracion: Conf
           ...(it.nota?.trim() ? { nota: it.nota.trim().slice(0, LIMITES_G12.texto) } : {}),
           campos: limpiarCampos(tipo, it.campos ?? {}, dondeItem, errores),
         };
+        if (tipo === 'capacidad') {
+          const ajustes = limpiarAjustes(it.ajustes, dondeItem, errores);
+          if (Object.keys(ajustes).length) item.ajustes = ajustes;
+          if (!Object.keys(item.campos).length && !item.ajustes)
+            errores.push(`${dondeItem}: escribe el cupo de al menos un día de la semana o de una fecha.`);
+        }
         // Los ítems de una fila se suman: el mismo dos veces contaría doble
-        const huella = JSON.stringify([fila, Object.entries(item.campos).sort()]);
+        const huella = JSON.stringify([fila, Object.entries(item.campos).sort(), item.ajustes ?? null]);
         if (repetidos.has(huella)) {
           errores.push(`${dondeItem}: es igual a otro ítem de la fila "${fila}" y se contaría dos veces.`);
           return;

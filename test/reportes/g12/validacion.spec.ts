@@ -3,7 +3,11 @@ import { COMPONENTES_G12 } from '../../../src/reportes/g12/g12.componentes.js';
 
 /** Los que se configuran: los derivados (Site to store SG) no se guardan */
 const CONFIGURABLES = COMPONENTES_G12.map((c) => c.clave);
-import { configuracionVacia, normalizarConfiguracion } from '../../../src/reportes/g12/g12.validacion.js';
+import {
+  configuracionVacia,
+  normalizarConfiguracion,
+  sinAjustesVencidos,
+} from '../../../src/reportes/g12/g12.validacion.js';
 
 /** Lo que se guarda: limpio, comprobado y con todos los errores de una vez */
 
@@ -122,8 +126,61 @@ describe('La configuración del G12', () => {
         },
       ],
     });
-    expect(errores.join('\n')).toMatch(/al menos un día/);
+    expect(errores.join('\n')).toMatch(/al menos un día de la semana o de una fecha/);
     expect(errores.join('\n')).toMatch(/"lun" tiene que ser un entero/);
+  });
+
+  describe('Ajustes por fecha del cupo a mano (2026-12-13)', () => {
+    const conAjustes = (
+      ajustes: Record<string, unknown>,
+      campos: Record<string, unknown> = { lun: 100 },
+      tipo = 'capacidad',
+    ) =>
+      normalizarConfiguracion({
+        componentes: [
+          {
+            clave: 'dd_lima',
+            filas: [{ nombre: 'A' }],
+            bloques: [{ tipo, items: [{ fila: 'A', campos, ajustes }] }],
+          },
+        ],
+      });
+    const item = (r: ReturnType<typeof conAjustes>) =>
+      r.configuracion.componentes.find((c) => c.clave === 'dd_lima')!.bloques[0].items[0];
+
+    it('se guardan ordenados y como enteros; uno vacío se quita', () => {
+      const r = conAjustes({ '2026-12-16': '1200', '2026-12-15': 1500, '2026-12-17': '' });
+      expect(r.errores).toEqual([]);
+      expect(item(r).ajustes).toEqual({ '2026-12-15': 1500, '2026-12-16': 1200 });
+      expect(Object.keys(item(r).ajustes!)).toEqual(['2026-12-15', '2026-12-16']);
+    });
+
+    it('un ítem solo con ajustes vale; sin ninguno no lleva la clave', () => {
+      expect(conAjustes({ '2026-12-15': 0 }, {}).errores).toEqual([]);
+      expect(item(conAjustes({})).ajustes).toBeUndefined();
+    });
+
+    it('fechas que no existen y cupos negativos son errores', () => {
+      const { errores } = conAjustes({ '2026-02-30': 5, mañana: 5, '2026-12-15': -1 });
+      expect(errores.join('\n')).toMatch(/"2026-02-30" no es una fecha/);
+      expect(errores.join('\n')).toMatch(/"mañana" no es una fecha/);
+      expect(errores.join('\n')).toMatch(/el cupo del 2026-12-15 tiene que ser un entero/);
+    });
+
+    it('solo en el cupo a mano: en otro bloque no se guardan', () => {
+      const r = conAjustes({ '2026-12-15': 5 }, { codigo: '1100' }, 'despacho');
+      expect(item(r).ajustes).toBeUndefined();
+    });
+
+    it('los de antes de hoy se quitan; si no queda ninguno, el ítem se queda sin la clave', () => {
+      const r = conAjustes({ '2026-12-12': 10, '2026-12-13': 20, '2026-12-20': 30 });
+      const limpia = sinAjustesVencidos(r.configuracion, '2026-12-13');
+      expect(item({ ...r, configuracion: limpia }).ajustes).toEqual({ '2026-12-13': 20, '2026-12-20': 30 });
+      const vacia = sinAjustesVencidos(r.configuracion, '2026-12-21');
+      expect('ajustes' in item({ ...r, configuracion: vacia })).toBe(false);
+      // Es una copia: la de entrada no cambia
+      expect(Object.keys(item(r).ajustes!)).toHaveLength(3);
+    });
   });
 
   it('el resumen solo nombra cuadros y filas que existen', () => {

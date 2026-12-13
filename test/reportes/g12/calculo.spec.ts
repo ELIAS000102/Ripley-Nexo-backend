@@ -182,11 +182,50 @@ describe('Receta "simulada"', () => {
       'Big Ticket Lima',
       entradas({
         simulaciones: [sim('S', '2026-11-11')],
-        fijas: [[400, 400, 280, 280, 280, 280, 0]],
+        fijas: [{ semana: [400, 400, 280, 280, 280, 280, 0], ajustes: {} }],
       }),
       HOY,
     );
     expect(f).toMatchObject({ capacidad: 280, unidades: null, porcentaje: null, leadTime: { etiqueta: '48' } });
+  });
+
+  it('un ajuste por fecha manda solo ese día: el mismo día de la semana siguiente vuelve al de siempre (2026-12-13)', () => {
+    const fija = { semana: [400, 400, 280, 280, 280, 280, 0], ajustes: { '2026-11-11': 500 } };
+    const dd = definicionDe('dd_lima');
+    const ese = filaSimulada(
+      dd,
+      'Big Ticket Lima',
+      entradas({ simulaciones: [sim('S', '2026-11-11')], fijas: [fija] }),
+      HOY,
+    );
+    expect(ese.capacidad).toBe(500);
+    expect(ese.detalle.capacidadFija).toBe(500);
+    expect(ese.detalle.avisos).toContain('Cupo ajustado para el 11-nov: 500 (el de cada miércoles es 280).');
+    // 2026-11-18 también es miércoles: sin ajuste, el de cada semana
+    const siguiente = filaSimulada(
+      dd,
+      'Big Ticket Lima',
+      entradas({ simulaciones: [sim('S', '2026-11-18')], fijas: [fija] }),
+      HOY,
+    );
+    expect(siguiente.capacidad).toBe(280);
+    expect(siguiente.detalle.avisos.join(' ')).not.toMatch(/ajustado/);
+  });
+
+  it('con varios cupos en la fila, cada uno con el suyo: uno ajustado y otro de siempre se suman', () => {
+    const f = filaSimulada(
+      definicionDe('dd_lima'),
+      'Big Ticket Lima',
+      entradas({
+        simulaciones: [sim('S', '2026-11-11')],
+        fijas: [
+          { semana: [0, 0, 100, 0, 0, 0, 0], ajustes: { '2026-11-11': 150 } },
+          { semana: [0, 0, 40, 0, 0, 0, 0], ajustes: { '2026-11-12': 999 } },
+        ],
+      }),
+      HOY,
+    );
+    expect(f.capacidad).toBe(190);
   });
 
   it('sin fecha la fila sale OFF y a cero, y con todas las simulaciones fallidas, en error', () => {
@@ -264,7 +303,7 @@ describe('Receta "primer día"', () => {
 describe('Totales y resumen', () => {
   it('una fila de total suma las suyas con la fecha más repetida: Paquetería Lima, capacidad 1550', () => {
     const dd = definicionDe('dd_lima');
-    const fijo = (n: number) => [[n, n, n, n, n, n, n]];
+    const fijo = (n: number) => [{ semana: [n, n, n, n, n, n, n], ajustes: {} }];
     const e = new Map<string, EntradasFilaG12>([
       ['Centralizado MailAmericas', entradas({ simulaciones: [sim('S', '2026-11-10')], fijas: fijo(800) })],
       ['Centralizado URBANO', entradas({ simulaciones: [sim('S', '2026-11-11')], fijas: fijo(500) })],

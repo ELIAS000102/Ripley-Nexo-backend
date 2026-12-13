@@ -308,6 +308,8 @@ export const LIMITES_G12 = {
   filasPorComponente: 40,
   bloquesPorComponente: 8,
   itemsPorBloque: 60,
+  /** Fechas con su propio cupo en un ítem de "Cupo a mano" */
+  ajustesPorItem: 62,
   lineasResumen: 10,
   texto: 120,
 };

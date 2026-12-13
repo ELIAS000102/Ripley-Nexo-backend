@@ -51,6 +51,13 @@ export interface ItemG12 {
   nota?: string;
   /** Los campos de su tipo de bloque, por código o nombre */
   campos: Record<string, string | number>;
+  /**
+   * Solo en "Cupo a mano" (2026-12-13): el cupo de una fecha concreta
+   * (YYYY-MM-DD), que manda sobre el de su día de la semana. Un incremento de un
+   * día ya no se queda para la semana siguiente; las fechas pasadas se borran al
+   * guardar.
+   */
+  ajustes?: Record<string, number>;
 }
 
 export interface BloqueG12 {
@@ -366,8 +373,8 @@ export interface PeticionG12 {
 export interface EntradasFilaG12 {
   simulaciones: SimulacionG12[];
   agendas: AgendaG12[];
-  /** Cupos por día de la semana, de lunes (0) a domingo (6) */
-  fijas: Array<Array<number | null>>;
+  /** Los cupos a mano: por día de la semana, de lunes (0) a domingo (6), y los de una fecha concreta */
+  fijas: Array<{ semana: Array<number | null>; ajustes: Record<string, number> }>;
 }
 
 // ───────────────────────── El reporte ─────────────────────────

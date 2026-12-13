@@ -275,7 +275,7 @@ export class EjecutorG12Service {
       comp.bloques.forEach((bloque, b) => {
         bloque.items.forEach((it, i) => {
           if (bloque.tipo === 'capacidad') {
-            de(it.fila).fijas.push(cupoSemanal(it));
+            de(it.fila).fijas.push({ semana: cupoSemanal(it), ajustes: it.ajustes ?? {} });
             return;
           }
           const resultado = listos[c][b][i];
@@ -317,7 +317,12 @@ export class EjecutorG12Service {
     const limitar = limitador(this.aLaVez);
     if (bloque.tipo === 'simulacion')
       return { hoy: sesion.hoy, simulaciones: await this.simularBloque(bloque, sesion, limitar) };
-    if (bloque.tipo === 'capacidad') return { hoy: sesion.hoy, cupos: bloque.items.map(cupoSemanal) };
+    if (bloque.tipo === 'capacidad')
+      return {
+        hoy: sesion.hoy,
+        cupos: bloque.items.map(cupoSemanal),
+        ajustes: bloque.items.map((it) => it.ajustes ?? {}),
+      };
     const agendas = await Promise.all(
       bloque.items.map((it) => limitar(() => this.leerAgenda(bloque.tipo as AgendaG12['tipo'], it, sesion))),
     );

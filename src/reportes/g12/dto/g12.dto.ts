@@ -75,6 +75,11 @@ export class ItemG12Dto {
 
   @IsObject({ message: 'campos debe ser un objeto con los datos del ítem' })
   campos: Record<string, unknown>;
+
+  /** Solo en "Cupo a mano": el cupo de una fecha concreta, { "2026-12-15": 1500 } (lo valida `normalizarConfiguracion`) */
+  @IsOptional()
+  @IsObject({ message: 'ajustes debe ser un objeto { fecha: cupo }' })
+  ajustes?: Record<string, unknown>;
 }
 
 export class BloqueG12Dto {

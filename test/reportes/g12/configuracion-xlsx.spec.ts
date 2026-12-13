@@ -56,7 +56,11 @@ function config(): ConfiguracionG12 {
     {
       tipo: 'capacidad',
       items: [
-        { fila: 'Big Ticket Lima', campos: { lun: 280, mar: 280, mie: 280, jue: 280, vie: 280, sab: 0, dom: 0 } },
+        {
+          fila: 'Big Ticket Lima',
+          campos: { lun: 280, mar: 280, mie: 280, jue: 280, vie: 280, sab: 0, dom: 0 },
+          ajustes: { '2026-12-15': 400, '2026-12-16': 0 },
+        },
       ],
     },
   ];
@@ -79,6 +83,22 @@ describe('La configuración del G12 en Excel', () => {
     const limpia = normalizarConfiguracion(configuracion);
     expect(limpia.errores).toEqual([]);
     expect(limpia.configuracion).toEqual(original);
+  });
+
+  it('los ajustes por fecha del cupo a mano van en su celda, "AAAA-MM-DD: cupo"; uno mal escrito se avisa', async () => {
+    const libro = new ExcelJS.Workbook();
+    await libro.xlsx.load((await configuracionAXlsx(config(), 'PE')) as unknown as ArrayBuffer);
+    const hoja = libro.getWorksheet('Cupos a mano')!;
+    const cabecera = (hoja.getRow(1).values as unknown[]).map(String);
+    const col = cabecera.indexOf('Ajustes por fecha');
+    expect(col).toBeGreaterThan(0);
+    expect(hoja.getRow(2).getCell(col).value).toBe('2026-12-15: 400; 2026-12-16: 0');
+
+    hoja.getRow(2).getCell(col).value = '2026-12-15: 400; el martes: 9';
+    const { configuracion, errores } = await xlsxAConfiguracion(Buffer.from(await libro.xlsx.writeBuffer()));
+    expect(errores.join(' ')).toMatch(/"el martes: 9" en "Ajustes por fecha" debe ser "AAAA-MM-DD: cupo"/);
+    const dd = configuracion.componentes?.find((c) => c.clave === 'dd_lima');
+    expect(dd?.bloques?.[0].items?.[0].ajustes).toEqual({ '2026-12-15': 400 });
   });
 
   it('lleva una hoja por tipo de bloque, con nombres y no ids', async () => {

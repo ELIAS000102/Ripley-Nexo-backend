@@ -21,6 +21,11 @@ import type {
 
 /** Días de una fecha a otra, YYYY-MM-DD, sin horas de por medio */
 
+const NOMBRE_DIA = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
+const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
+/** "15-dic" */
+const fechaCorta = (fecha: string) => `${fecha.slice(8, 10)}-${MESES[Number(fecha.slice(5, 7)) - 1]}`;
+
 /** El día de la semana, de lunes (0) a domingo (6) */
 function diaSemana(fecha: string): number {
   return (new Date(`${fecha}T12:00:00Z`).getUTCDay() + 6) % 7;
@@ -235,8 +240,18 @@ export function filaSimulada(
       }
     }
   } else if (e.fijas.length) {
-    // Un cupo a mano no tiene "ocupado": las unidades llegarán del Oracle
-    const cupo = dia ? e.fijas.reduce((t, f) => t + (f[diaSemana(dia)] ?? 0), 0) : 0;
+    // Un cupo a mano no tiene "ocupado": las unidades llegarán del Oracle. El de
+    // una fecha concreta manda sobre el de su día de la semana (2026-12-13)
+    let cupo = 0;
+    for (const f of dia ? e.fijas : []) {
+      const base = f.semana[diaSemana(dia!)] ?? 0;
+      const ajuste = f.ajustes[dia!];
+      cupo += ajuste ?? base;
+      if (ajuste !== undefined)
+        fila.detalle.avisos.push(
+          `Cupo ajustado para el ${fechaCorta(dia!)}: ${ajuste} (el de cada ${NOMBRE_DIA[diaSemana(dia!)]} es ${base}).`,
+        );
+    }
     fila.capacidad = cupo;
     fila.detalle.capacidadFija = cupo;
   }

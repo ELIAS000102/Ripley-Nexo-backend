@@ -26,6 +26,31 @@ import type {
  */
 
 /** Cómo se llama cada tipo de bloque en su hoja */
+/**
+ * Los ajustes por fecha de un cupo a mano (2026-12-13), en una celda de su
+ * ítem: "2026-12-15: 1500; 2026-12-16: 1200". Un Excel de antes no la tiene.
+ */
+const AJUSTES = 'Ajustes por fecha';
+const ajustesATexto = (a?: Record<string, number>) =>
+  Object.entries(a ?? {})
+    .map(([f, n]) => `${f}: ${n}`)
+    .join('; ');
+function textoAAjustes(texto: string, donde: string, errores: string[]): Record<string, number> | null {
+  const salida: Record<string, number> = {};
+  for (const parte of texto
+    .split(/[;\n]+/)
+    .map((p) => p.trim())
+    .filter(Boolean)) {
+    const m = /^(\d{4}-\d{2}-\d{2})\s*[:=]\s*(\d+)$/.exec(parte);
+    if (!m) {
+      errores.push(`${donde}: "${parte}" en "${AJUSTES}" debe ser "AAAA-MM-DD: cupo".`);
+      continue;
+    }
+    salida[m[1]] = Number(m[2]);
+  }
+  return Object.keys(salida).length ? salida : null;
+}
+
 const HOJA_DE: Record<TipoBloqueG12, string> = {
   simulacion: 'Simulación',
   picking: 'Picking',
@@ -302,6 +327,10 @@ export async function configuracionAXlsx(
     ],
     ['Muestra', 'Solo en Simulación: "Sí" en la primera fila del bloque para probar un ítem antes de pedir los demás.'],
     [
+      'Ajustes por fecha',
+      'Solo en Cupos a mano: el cupo de una fecha concreta, que manda sobre el de su día de la semana solo ese día. "AAAA-MM-DD: cupo", separados por ";" (2026-12-15: 1500; 2026-12-16: 1200). Los de días ya pasados no se guardan.',
+    ],
+    [
       'Nombres, no ids',
       'Región, provincia, distrito, operador, almacén, zona y agenda van por su nombre o código, como en el editor.',
     ],
@@ -393,6 +422,8 @@ export async function configuracionAXlsx(
         ancho: anchoCampo(k),
         centrar: tipo === 'capacidad' || ['servicio', 'metodo', 'cantidad', 'canal', 'hora'].includes(k),
       })),
+      // El cupo de fechas concretas, en una celda: "2026-12-15: 1500; 2026-12-16: 1200"
+      ...(tipo === 'capacidad' ? [{ titulo: AJUSTES, ancho: 34, partir: true }] : []),
       { titulo: 'Nota del ítem', ancho: 26, partir: true },
       { titulo: 'Nota del bloque', ancho: 30, partir: true },
       ...(conColumnaIds ? COLUMNAS_IDS[tipo].map((c) => ({ titulo: c.titulo, ancho: c.ancho, ids: true })) : []),
@@ -410,6 +441,7 @@ export async function configuracionAXlsx(
             ...(tipo === 'simulacion' ? [k === 0 && b.muestra ? 'Sí' : ''] : []),
             it.fila,
             ...campos.map((campo) => it.campos[campo] ?? ''),
+            ...(tipo === 'capacidad' ? [ajustesATexto(it.ajustes)] : []),
             it.nota ?? '',
             k === 0 ? (b.nota ?? '') : '',
             ...(conColumnaIds ? valoresIds(tipo, firma ? ids!.get(firma) : undefined) : []),
@@ -690,7 +722,8 @@ export async function xlsxAConfiguracion(contenido: Buffer): Promise<{
         campos[campo.clave] = campo.tipo === 'entero' && /^-?\d+(\.0+)?$/.test(crudo) ? Number(crudo) : crudo;
       }
       const nota = f.valor('Nota del ítem');
-      b.bloque.items.push({ fila, ...(nota ? { nota } : {}), campos });
+      const ajustes = tipo === 'capacidad' ? textoAAjustes(f.valor(AJUSTES), donde, errores) : null;
+      b.bloque.items.push({ fila, ...(nota ? { nota } : {}), campos, ...(ajustes ? { ajustes } : {}) });
     }
   }
 

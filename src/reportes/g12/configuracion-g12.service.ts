@@ -12,7 +12,8 @@ import { HistorialG12Service } from './historial-g12.service.js';
 import { COMPONENTE_ORACLE, COMPONENTES_G12, definicionDe } from './g12.componentes.js';
 import { MonitoreoG12Service } from './monitoreo-g12.service.js';
 import { SUBFLUJOS_ORACLE_POR_DEFECTO } from './g12.calculo.js';
-import { configuracionVacia, normalizarConfiguracion } from './g12.validacion.js';
+import { configuracionVacia, normalizarConfiguracion, sinAjustesVencidos } from './g12.validacion.js';
+import { hoyEnPais } from '../../nucleo/fechas.js';
 import { conCuadrosPropuestos, proponer, sePropone } from './g12.derivados.js';
 import type { GuardarConfiguracionG12Dto } from './dto/g12.dto.js';
 import type { ClaveComponente, ConfiguracionG12 } from './interfaces/g12.interface.js';
@@ -118,7 +119,8 @@ export class ConfiguracionG12Service {
   async importar(contenido: Buffer, pais = 'PE'): Promise<{ configuracion: ConfiguracionG12; errores: string[] }> {
     const leida = await xlsxAConfiguracion(contenido);
     const { configuracion, errores } = normalizarConfiguracion(leida.configuracion);
-    const completa = completar(configuracion, false);
+    // Un Excel viejo puede traer ajustes de cupo de días que ya pasaron
+    const completa = completar(sinAjustesVencidos(configuracion, hoyEnPais(pais)), false);
     // Un Excel de antes del 2026-12-11 no trae la Site to store GV ni el DD Courrier BT: salen propuestos, no vacíos
     for (const def of COMPONENTES_G12.filter(sePropone)) {
       if (leida.configuracion.componentes?.some((c) => c.clave === def.clave)) continue;
@@ -155,8 +157,11 @@ export class ConfiguracionG12Service {
 
   /** `version`: cuándo se guardó la que se abrió; si alguien guardó después, 409 (salvo sin ella) */
   async guardar(pais: string, dto: GuardarConfiguracionG12Dto, usuario: UsuarioAutenticado, version?: string) {
-    const { configuracion, errores } = normalizarConfiguracion(dto);
-    if (errores.length) throw new BadRequestException(errores.slice(0, 25).join(' '));
+    const normalizada = normalizarConfiguracion(dto);
+    if (normalizada.errores.length) throw new BadRequestException(normalizada.errores.slice(0, 25).join(' '));
+    // Los ajustes de cupo de días ya pasados no se guardan: no se arrastran
+    const hoy = hoyEnPais(pais);
+    const configuracion = sinAjustesVencidos(normalizada.configuracion, hoy);
 
     // Con una actualización en curso, sus tablas saldrían de dos configuraciones distintas
     const enCurso = await this.historial.enCurso(pais);
@@ -177,7 +182,11 @@ export class ConfiguracionG12Service {
 
     // Lo generado de un cuadro que cambió ya no vale; el de los demás, sí. Antes
     // se olvidaba todo, y corregir una dirección dejaba en blanco las diez tablas
-    const cambiados = cuadrosCambiados(anterior.configuracion, configuracion);
+    // Un ajuste que solo venció no cambia el cuadro: se compara sin los vencidos de los dos lados
+    const cambiados = cuadrosCambiados(
+      anterior.configuracion ? sinAjustesVencidos(completar(anterior.configuracion), hoy) : null,
+      configuracion,
+    );
     await this.cuadros.olvidar(pais, cambiados);
     // Los ids de lo que ya no está (un ítem cambiado tiene otra firma) se olvidan;
     // los de lo que no cambió se quedan. Lo nuevo se consulta en la próxima actualización
