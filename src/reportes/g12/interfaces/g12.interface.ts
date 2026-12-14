@@ -413,6 +413,12 @@ export interface FilaReporteG12 {
    * aunque no tengan unidades; suman las unidades de la fila.
    */
   desgloseOracle?: Array<{ subFlujo: string; unidades: number }>;
+  /**
+   * Solo las filas de cupo a mano (2026-12-14): el cupo de cada día desde hoy
+   * (14 días), con sus ajustes por fecha. El panel lo cruza con el consumo del
+   * Oracle de esos días; el monitoreo sigue mirando solo `fecha`.
+   */
+  cuposPorFecha?: Record<string, number>;
   capacidad: number | null;
   /** Utilizado sobre asignado, en entero; null sin capacidad */
   porcentaje: number | null;

@@ -31,6 +31,24 @@ function diaSemana(fecha: string): number {
   return (new Date(`${fecha}T12:00:00Z`).getUTCDay() + 6) % 7;
 }
 
+/** Días, desde hoy, de los que una fila de cupo a mano da su cupo: los mismos que trae el Oracle */
+export const DIAS_CUPO_POR_FECHA = 14;
+
+/**
+ * El cupo de cada día desde hoy (2026-12-14): en una fecha, su ajuste o el de
+ * su día de la semana, sumando los ítems de la fila. Con él, el panel compara el
+ * consumo de las fechas que no son la de la simulación (el BT Lima también
+ * consume días más adelante) sin que el monitoreo avise por ellas.
+ */
+export function cuposPorFecha(fijas: EntradasFilaG12['fijas'], hoy: string): Record<string, number> {
+  const cupos: Record<string, number> = {};
+  for (let i = 0; i < DIAS_CUPO_POR_FECHA; i++) {
+    const dia = sumarDias(hoy, i);
+    cupos[dia] = fijas.reduce((t, f) => t + (f.ajustes[dia] ?? f.semana[diaSemana(dia)] ?? 0), 0);
+  }
+  return cupos;
+}
+
 /** "24", "48", "72", "96" o "N DS": como lo escribe la operación */
 export function leadTime(hoy: string, fecha: string | null): FilaReporteG12['leadTime'] {
   if (!fecha) return null;
@@ -254,6 +272,7 @@ export function filaSimulada(
     }
     fila.capacidad = cupo;
     fila.detalle.capacidadFija = cupo;
+    fila.cuposPorFecha = cuposPorFecha(e.fijas, hoy);
   }
 
   fila.porcentaje = porcentaje(fila.unidades, fila.capacidad);

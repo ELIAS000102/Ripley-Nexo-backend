@@ -212,6 +212,31 @@ describe('Receta "simulada"', () => {
     expect(siguiente.detalle.avisos.join(' ')).not.toMatch(/ajustado/);
   });
 
+  it('da el cupo de cada uno de los 14 días desde hoy, con sus ajustes, aunque la fila no tenga fecha (2026-12-14)', () => {
+    const fijas: EntradasFilaG12['fijas'] = [
+      { semana: [400, 400, 280, 280, 280, 280, 0], ajustes: { '2026-11-11': 500 } },
+      { semana: [10, 10, 10, 10, 10, 10, 10], ajustes: {} },
+    ];
+    const dd = definicionDe('dd_lima');
+    const f = filaSimulada(dd, 'Big Ticket Lima', entradas({ simulaciones: [sim('S', '2026-11-10')], fijas }), HOY);
+    const cupos = f.cuposPorFecha!;
+    expect(Object.keys(cupos)).toHaveLength(14);
+    expect(Object.keys(cupos)[0]).toBe(HOY);
+    expect(Object.keys(cupos).at(-1)).toBe('2026-11-22');
+    expect(cupos['2026-11-09']).toBe(410); // lunes
+    expect(cupos['2026-11-11']).toBe(510); // el ajuste, solo ese miércoles
+    expect(cupos['2026-11-15']).toBe(10); // domingo
+    expect(cupos['2026-11-18']).toBe(290); // el miércoles siguiente, el de siempre
+
+    const off = filaSimulada(dd, 'Big Ticket Lima', entradas({ simulaciones: [sim('S', null)], fijas }), HOY);
+    expect(off.capacidad).toBe(0);
+    expect(off.cuposPorFecha?.['2026-11-11']).toBe(510);
+    // Una fila con agenda no es de cupo a mano: no lo trae
+    expect(
+      filaSimulada(dd, 'X', entradas({ simulaciones: [sim('S', '2026-11-10')] }), HOY).cuposPorFecha,
+    ).toBeUndefined();
+  });
+
   it('con varios cupos en la fila, cada uno con el suyo: uno ajustado y otro de siempre se suman', () => {
     const f = filaSimulada(
       definicionDe('dd_lima'),
