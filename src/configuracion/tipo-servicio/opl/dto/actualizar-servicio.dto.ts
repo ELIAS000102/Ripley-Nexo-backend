@@ -1,7 +1,6 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsInt,
@@ -54,10 +53,13 @@ export class ActualizarServicioDto extends ListarServiciosDto {
   @Min(0)
   slackDays?: number;
 
-  /** Solo los días que cambian; el resto mantiene su hora actual */
+  /**
+   * Solo los días que cambian; el resto mantiene su hora actual.
+   * Una lista vacía es válida: significa que no cambia ninguna hora
+   * (el panel la envía así cuando solo se tocan el estado o los límites).
+   */
   @IsOptional()
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(7)
   @ValidateNested({ each: true })
   @Type(() => CorteDto)
