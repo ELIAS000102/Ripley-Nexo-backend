@@ -8,6 +8,7 @@ import {
   aplicarUnidadesOracle,
   calcularFilas,
   calcularResumen,
+  conCuposPorFecha,
   subFlujosSinFila,
   sumarTotales,
   totalDe,
@@ -102,6 +103,14 @@ export class ReporteG12Service {
     // Las unidades de DD Lima, del Oracle que sube el Excel de carga (como el SUMIFS de la plantilla)
     const iDd = CLAVES_COMPONENTES.indexOf(COMPONENTE_ORACLE);
     const filasDd = config.componentes.find((c) => c.clave === COMPONENTE_ORACLE)?.filas ?? [];
+    // El cupo de cada fecha, con la configuración de ahora: no espera a que se vuelva a generar
+    if (guardados.has(COMPONENTE_ORACLE)) {
+      componentes[iDd] = conCuposPorFecha(
+        componentes[iDd],
+        config.componentes.find((c) => c.clave === COMPONENTE_ORACLE),
+        hoy,
+      );
+    }
     if (oracle.carga && guardados.has(COMPONENTE_ORACLE)) {
       componentes[iDd] = aplicarUnidadesOracle(
         componentes[iDd],

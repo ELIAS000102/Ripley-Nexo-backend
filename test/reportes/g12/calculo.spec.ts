@@ -5,6 +5,7 @@ import {
   subFlujosSinFila,
   calcularFilas,
   calcularResumen,
+  conCuposPorFecha,
   elegirFecha,
   filaPrimerDia,
   filaSimulada,
@@ -235,6 +236,49 @@ describe('Receta "simulada"', () => {
     expect(
       filaSimulada(dd, 'X', entradas({ simulaciones: [sim('S', '2026-11-10')] }), HOY).cuposPorFecha,
     ).toBeUndefined();
+  });
+
+  it('al leer, el cupo por fecha sale de la configuración de ahora, aunque el cuadro se generara antes', () => {
+    const dd = definicionDe('dd_lima');
+    // Generado sin cupo por fecha (un cuadro de antes del 2026-12-14)
+    const viejo = { ...filaSimulada(dd, 'Big Ticket Lima', entradas({ simulaciones: [sim('S', '2026-11-10')] }), HOY) };
+    const total = { ...viejo, nombre: 'Total', esTotal: true };
+    const comp = {
+      clave: 'dd_lima' as const,
+      titulo: 'DD',
+      receta: 'simulada' as const,
+      filas: [total, viejo],
+      total: totalDe([viejo]),
+    };
+    const leido = conCuposPorFecha(
+      comp,
+      {
+        clave: 'dd_lima',
+        filas: [{ nombre: 'Total', suma: ['Big Ticket Lima'] }, { nombre: 'Big Ticket Lima' }],
+        bloques: [
+          { tipo: 'simulacion', items: [{ fila: 'Big Ticket Lima', campos: {} }] },
+          {
+            tipo: 'capacidad',
+            items: [
+              {
+                fila: 'Big Ticket Lima',
+                campos: { lun: 350, mar: 350, mie: 350, jue: 350, vie: 350, sab: 350, dom: 0 },
+                ajustes: { '2026-11-09': 570 },
+              },
+            ],
+          },
+        ],
+      },
+      HOY,
+    );
+    expect(leido.filas[1].cuposPorFecha?.['2026-11-09']).toBe(570);
+    expect(leido.filas[1].cuposPorFecha?.['2026-11-10']).toBe(350);
+    expect(leido.filas[1].cuposPorFecha?.['2026-11-15']).toBe(0);
+    // La fila de total no lo trae, y lo demás no cambia
+    expect(leido.filas[0].cuposPorFecha).toBeUndefined();
+    expect(leido.filas[1].capacidad).toBe(viejo.capacidad);
+    // Sin cupos a mano en la configuración, el cuadro tal cual
+    expect(conCuposPorFecha(comp, undefined, HOY)).toBe(comp);
   });
 
   it('con varios cupos en la fila, cada uno con el suyo: uno ajustado y otro de siempre se suman', () => {

@@ -27,8 +27,8 @@ import type {
   SimulacionPayload,
 } from '../../simulacion/interfaces/simulacion.interface.js';
 import { SimulacionService } from '../../simulacion/simulacion.service.js';
-import { permisoPorAgenda } from './g12.calculo.js';
-import { definicionDe, DIAS_LECTURA_AGENDAS, DIAS_SEMANA } from './g12.componentes.js';
+import { cupoSemanal, permisoPorAgenda } from './g12.calculo.js';
+import { definicionDe, DIAS_LECTURA_AGENDAS } from './g12.componentes.js';
 import type {
   AgendaG12,
   BloqueG12,
@@ -859,11 +859,6 @@ function memoSinFallos<T>(mapa: Map<string, Promise<T>>, clave: string, traer: (
 /** Lo que se pidió, para enseñarlo en el detalle de la fila */
 function pedidoDe(item: ItemG12, metodo?: string): Record<string, string | number | null> {
   return { ...item.campos, ...(metodo ? { metodo } : {}) };
-}
-
-/** El cupo a mano de un ítem, de lunes a domingo */
-function cupoSemanal(item: ItemG12): Array<number | null> {
-  return DIAS_SEMANA.map((d) => (item.campos[d] === undefined ? null : Number(item.campos[d])));
 }
 
 /** Una opción del simulador tal como la deja `SimulacionService.normalizar` */

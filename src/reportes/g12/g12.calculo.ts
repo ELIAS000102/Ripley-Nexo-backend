@@ -1,12 +1,14 @@
 import { diasEntre, sumarDias } from '../../nucleo/fechas.js';
-import { DIAS_PRIMER_DIA, type DefinicionComponente } from './g12.componentes.js';
+import { DIAS_PRIMER_DIA, DIAS_SEMANA, type DefinicionComponente } from './g12.componentes.js';
 import type {
   AgendaG12,
   AgendaLeidaG12,
+  ComponenteG12,
   DetalleAgendaG12,
   EntradasFilaG12,
   FilaG12,
   FilaReporteG12,
+  ItemG12,
   LineaResumenG12,
   LineaResumenReporteG12,
   ComponenteReporteG12,
@@ -47,6 +49,33 @@ export function cuposPorFecha(fijas: EntradasFilaG12['fijas'], hoy: string): Rec
     cupos[dia] = fijas.reduce((t, f) => t + (f.ajustes[dia] ?? f.semana[diaSemana(dia)] ?? 0), 0);
   }
   return cupos;
+}
+
+/** El cupo a mano de un ítem, de lunes a domingo */
+export function cupoSemanal(item: ItemG12): Array<number | null> {
+  return DIAS_SEMANA.map((d) => (item.campos[d] === undefined ? null : Number(item.campos[d])));
+}
+
+/**
+ * El cupo de cada fecha de las filas del cuadro, **con la configuración de ahora**
+ * (2026-12-14): se pone al leer el reporte, así que un cupo cambiado se ve sin
+ * volver a generar el cuadro, y un cuadro generado antes también lo trae. Solo
+ * las filas con ítems de cupo a mano; las demás se quedan como estaban.
+ */
+export function conCuposPorFecha(
+  comp: ComponenteReporteG12,
+  config: ComponenteG12 | undefined,
+  hoy: string,
+): ComponenteReporteG12 {
+  const items = (config?.bloques ?? []).filter((b) => b.tipo === 'capacidad').flatMap((b) => b.items);
+  if (!items.length) return comp;
+  const filas = comp.filas.map((f) => {
+    const suyos = f.esTotal ? [] : items.filter((it) => it.fila === f.nombre);
+    if (!suyos.length) return f;
+    const fijas = suyos.map((it) => ({ semana: cupoSemanal(it), ajustes: it.ajustes ?? {} }));
+    return { ...f, cuposPorFecha: cuposPorFecha(fijas, hoy) };
+  });
+  return { ...comp, filas };
 }
 
 /** "24", "48", "72", "96" o "N DS": como lo escribe la operación */
