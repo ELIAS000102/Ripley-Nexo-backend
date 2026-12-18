@@ -1,11 +1,13 @@
 import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
-import { PickingService } from '../../agendas/picking/picking.service.js';
+import {
+  PickingService,
+  type CambioDiaPicking,
+  type ResultadoDiaPicking,
+} from '../../agendas/picking/picking.service.js';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
-import { soloFecha } from '../../nucleo/fechas.js';
 import { enParalelo } from '../../nucleo/lotes.util.js';
 import type { CapacityByDay } from '../../ripley/interfaces/ripley.interface.js';
-import { isoToRipleyDate } from '../../ripley/utils/date.util.js';
 import { ConfiguracionCdsService } from './configuracion-cds.service.js';
 import { DatosCdsService, MARCA_CAMBIO_CDS, type ActualizacionCds, type PasoCds } from './datos-cds.service.js';
 import { IdsCdsService } from './ids-cds.service.js';
@@ -13,8 +15,12 @@ import type { AgendaIdsCd, Cd, IdsCd, RegistroReporte } from './interfaces/repor
 
 /** Cuántos cambios caben de una vez (una columna entera de un CD cabe de sobra) */
 export const CAMBIOS_MAXIMOS_CDS = 300;
-/** Cuántas jornadas se cambian a la vez en Ripley */
-const A_LA_VEZ = 4;
+/**
+ * Cuántas jornadas (agendas) se cambian a la vez. Cada una es una lectura, un
+ * PUT y otra lectura seguidos: con varias en marcha, el carril de Ripley (que
+ * pone el freno de verdad) siempre tiene algo que mandar.
+ */
+const AGENDAS_A_LA_VEZ = 6;
 /** Cuántos días con error se nombran al terminar; los demás se cuentan */
 const ERRORES_NOMBRADOS = 8;
 const LIMITE = 1_000_000;
@@ -151,6 +157,26 @@ const registroDe = (
 };
 
 /**
+ * Cómo quedó un día de `cambiarDias`. Que Ripley responda bien no basta: si el
+ * día no quedó como se pidió, lanza con el motivo.
+ */
+function comprobar(d: ResultadoDiaPicking, conCapacidad: boolean): CapacityByDay {
+  if (d.error) throw new Error(d.error);
+  const pedido = d.pedido!;
+  const dia = d.quedo ?? pedido;
+  const asignado = Number(dia.assigned ?? 0);
+  const utilizado = Number(dia.occupied ?? 0);
+  if (!!dia.active !== !!pedido.active)
+    throw new Error(
+      `Ripley respondió bien, pero el día sigue ${dia.active ? 'activo' : 'desactivado'}` +
+        (asignado < utilizado ? ` (está en negativo: ${utilizado} utilizado y ${asignado} asignado).` : '.'),
+    );
+  if (conCapacidad && asignado !== Number(pedido.assigned))
+    throw new Error(`Ripley respondió bien, pero la capacidad quedó en ${asignado} y no en ${pedido.assigned}.`);
+  return dia;
+}
+
+/**
  * Los días del picking de los CDs, cambiados desde el reporte (clic derecho):
  * la capacidad (fijarla, sumarle o reasignarla a otra jornada del mismo día) o
  * si el día está activo, de una jornada o de todas las de un CD en una fecha.
@@ -229,32 +255,142 @@ export class PickingCdsService {
     o: { porCodigo: Map<string, Cd>; guardados: Map<string, IdsCd>; pasos: PasoCds[] },
     por: string | null,
   ): Promise<ResultadoEdicionPickingCds> {
+    const resultados: (ResultadoCambioPickingCds | undefined)[] = cambios.map(() => undefined);
+    const base = (i: number) => ({ cd: cambios[i].cd, jornada: cambios[i].jornada, fecha: cambios[i].fecha });
+    const fallo = (i: number, e: unknown): ResultadoCambioPickingCds => {
+      const c = cambios[i];
+      this.logger.warn(`Picking de ${c.cd} ${c.jornada} el ${c.fecha}: ${(e as Error).message}`);
+      return { ...base(i), ok: false, error: (e as Error).message };
+    };
     let hechas = 0;
     let cancelada = false;
-    try {
-      const resultados = await enParalelo(cambios, A_LA_VEZ, async (c): Promise<ResultadoCambioPickingCds> => {
-        const base = { cd: c.cd, jornada: c.jornada, fecha: c.fecha };
-        if (cancelada) return { ...base, ok: false, error: SE_CANCELO };
-        const r = await this.uno(c, o, a.pais);
-        // El avance, como en una actualización: si ya no sigue en curso (la cancelaron), no se manda nada más
-        const paso = o.pasos.find((p) => p.clave === `${MARCA_CAMBIO_CDS}${c.cd}`);
+    /** El avance, como en una actualización: si ya no sigue en curso (la cancelaron), no se manda nada más */
+    const avanzar = async (indices: number[]) => {
+      for (const i of indices) {
+        const paso = o.pasos.find((p) => p.clave === `${MARCA_CAMBIO_CDS}${cambios[i].cd}`);
         if (paso) {
           paso.hechas++;
-          if (!r.ok) paso.errores++;
+          if (!resultados[i]?.ok) paso.errores++;
         }
-        hechas++;
-        const titulo = paso?.titulo ?? c.cd;
-        if (!(await this.datos.latir(a.id, { hechas, actual: `${titulo} ${c.jornada}`, pasos: o.pasos })))
-          cancelada = true;
-        return r;
+      }
+      hechas += indices.length;
+      const ultimo = cambios[indices.at(-1)!];
+      const paso = o.pasos.find((p) => p.clave === `${MARCA_CAMBIO_CDS}${ultimo.cd}`);
+      if (
+        !(await this.datos.latir(a.id, {
+          hechas,
+          actual: `${paso?.titulo ?? ultimo.cd} ${ultimo.jornada}`,
+          pasos: o.pasos,
+        }))
+      )
+        cancelada = true;
+    };
+    try {
+      // Ronda 1, junta por agenda (una lectura y un PUT por jornada, no por día):
+      // los cambios de un día y lo que se descuenta en las reasignaciones
+      const ronda1 = new Map<string, { i: number; agenda: AgendaIdsCd; cambio: CambioDiaPicking }[]>();
+      const destinos = new Map<number, AgendaIdsCd>();
+      const sinAgenda: number[] = [];
+      cambios.forEach((c, i) => {
+        try {
+          const agenda = this.agenda(c.cd, c.jornada, o);
+          // El destino de una reasignación se busca antes de descontar nada
+          if (c.reasignar) destinos.set(i, this.agenda(c.cd, c.reasignar.jornada, o));
+          const cambio = c.reasignar
+            ? { sumar: -c.reasignar.cantidad }
+            : { assigned: c.asignado, sumar: c.sumar, active: c.activa };
+          const conCapacidad = cambio.assigned !== undefined || cambio.sumar !== undefined;
+          ronda1.set(agenda.scheduleId, [
+            ...(ronda1.get(agenda.scheduleId) ?? []),
+            { i, agenda, cambio: { dia: c.fecha, ...cambio, sinNegativo: true, desactivarEnNegativo: conCapacidad } },
+          ]);
+        } catch (e) {
+          resultados[i] = fallo(i, e);
+          sinAgenda.push(i);
+        }
       });
+      if (sinAgenda.length) await avanzar(sinAgenda);
+
+      const descontados = new Map<number, { agenda: AgendaIdsCd; antes: CapacityByDay; dia: CapacityByDay }>();
+      await enParalelo([...ronda1], AGENDAS_A_LA_VEZ, async ([scheduleId, ops]) => {
+        if (cancelada) {
+          for (const op of ops) resultados[op.i] = { ...base(op.i), ok: false, error: SE_CANCELO };
+          return;
+        }
+        const { dias } = await this.pickings.cambiarDias(
+          scheduleId,
+          ops.map((op) => op.cambio),
+          a.pais,
+        );
+        const listos: number[] = [];
+        ops.forEach((op, k) => {
+          const c = cambios[op.i];
+          try {
+            const dia = comprobar(dias[k], op.cambio.sumar !== undefined || op.cambio.assigned !== undefined);
+            if (c.reasignar) return void descontados.set(op.i, { agenda: op.agenda, antes: dias[k].antes!, dia });
+            resultados[op.i] = {
+              ...base(op.i),
+              ok: true,
+              dias: [{ jornada: op.agenda.jornada, registro: registroDe(c.cd, op.agenda.jornada, c.fecha, dia) }],
+            };
+          } catch (e) {
+            resultados[op.i] = fallo(op.i, e);
+          }
+          listos.push(op.i);
+        });
+        if (listos.length) await avanzar(listos);
+      });
+
+      // Ronda 2: se suma a la otra jornada lo que se descontó. Ya no se cancela:
+      // una reasignación no se deja a medias
+      const ronda2 = new Map<string, number[]>();
+      for (const i of descontados.keys()) {
+        const id = destinos.get(i)!.scheduleId;
+        ronda2.set(id, [...(ronda2.get(id) ?? []), i]);
+      }
+      await enParalelo([...ronda2], AGENDAS_A_LA_VEZ, async ([scheduleId, indices]) => {
+        const { dias } = await this.pickings.cambiarDias(
+          scheduleId,
+          indices.map((i) => ({
+            dia: cambios[i].fecha,
+            sumar: cambios[i].reasignar!.cantidad,
+            sinNegativo: true,
+            desactivarEnNegativo: true,
+          })),
+          a.pais,
+        );
+        for (const [k, i] of indices.entries()) {
+          const c = cambios[i];
+          const origen = descontados.get(i)!;
+          const destino = destinos.get(i)!;
+          try {
+            const dia = comprobar(dias[k], true);
+            resultados[i] = {
+              ...base(i),
+              ok: true,
+              dias: [
+                {
+                  jornada: origen.agenda.jornada,
+                  registro: registroDe(c.cd, origen.agenda.jornada, c.fecha, origen.dia),
+                },
+                { jornada: destino.jornada, registro: registroDe(c.cd, destino.jornada, c.fecha, dia) },
+              ],
+            };
+          } catch (e) {
+            resultados[i] = await this.devolver(c, origen, destino, (e as Error).message, a.pais);
+          }
+        }
+        await avanzar(indices);
+      });
+
+      const todos = resultados as ResultadoCambioPickingCds[];
       // También los días de una reasignación que quedó a medias: el reporte enseña cómo quedaron
-      const tocados = resultados.flatMap((x) => x.dias ?? []);
+      const tocados = todos.flatMap((x) => x.dias ?? []);
       const generado = tocados.length ? await this.corregirReporte(a.pais, tocados, por) : null;
-      const omitidos = resultados.filter((x) => x.error === SE_CANCELO).length;
-      const cambiados = resultados.filter((x) => x.ok).length;
-      const fallidos = resultados.length - cambiados - omitidos;
-      const errores = resultados.filter((x) => !x.ok && x.error !== SE_CANCELO);
+      const omitidos = todos.filter((x) => x.error === SE_CANCELO).length;
+      const cambiados = todos.filter((x) => x.ok).length;
+      const fallidos = todos.length - cambiados - omitidos;
+      const errores = todos.filter((x) => !x.ok && x.error !== SE_CANCELO);
       const nombre = (x: ResultadoCambioPickingCds) => {
         const cd = o.porCodigo.get(x.cd);
         return `${cd ? nombreCd(cd) : x.cd} ${x.jornada} el ${ddmm(x.fecha)}`;
@@ -272,7 +408,7 @@ export class PickingCdsService {
           : null,
         { total: cambios.length, error: fallidos, sinDatos: 0, omitidas: omitidos, consultados: 0 },
       );
-      return { cambiados, fallidos, omitidos, resultados, generado };
+      return { cambiados, fallidos, omitidos, resultados: todos, generado };
     } catch (e) {
       this.logger.error(`Cambio del picking de los CDs de ${a.pais}: ${(e as Error).message}`);
       await this.datos.terminar(a.id, 'fallida', (e as Error).message).catch(() => undefined);
@@ -280,63 +416,44 @@ export class PickingCdsService {
     }
   }
 
-  /** Un cambio: busca la agenda de la jornada y lo aplica. Nunca lanza: el error va en el resultado */
-  private async uno(
+  /** No llegó a la otra jornada: se devuelve lo descontado, como estaba */
+  private async devolver(
     c: CambioPickingCds,
-    o: { porCodigo: Map<string, Cd>; guardados: Map<string, IdsCd> },
+    origen: { agenda: AgendaIdsCd; antes: CapacityByDay; dia: CapacityByDay },
+    destino: AgendaIdsCd,
+    motivo: string,
     pais: string,
   ): Promise<ResultadoCambioPickingCds> {
     const base = { cd: c.cd, jornada: c.jornada, fecha: c.fecha };
+    const cantidad = c.reasignar!.cantidad;
+    this.logger.warn(`Reasignación de ${c.cd} ${c.jornada} a ${destino.jornada} el ${c.fecha}: ${motivo}`);
     try {
-      const origen = this.agenda(c.cd, c.jornada, o);
-      if (!c.reasignar) {
-        const { dia } = await this.aplicar(origen, c.fecha, c, pais);
-        return {
-          ...base,
-          ok: true,
-          dias: [{ jornada: origen.jornada, registro: registroDe(c.cd, origen.jornada, c.fecha, dia) }],
-        };
-      }
-      // Reasignar: se descuenta de esta jornada y se suma a la otra del mismo día
-      const destino = this.agenda(c.cd, c.reasignar.jornada, o);
-      const { cantidad } = c.reasignar;
-      const quitado = await this.aplicar(origen, c.fecha, { sumar: -cantidad }, pais);
-      const diaOrigen = { jornada: origen.jornada, registro: registroDe(c.cd, origen.jornada, c.fecha, quitado.dia) };
-      try {
-        const { dia } = await this.aplicar(destino, c.fecha, { sumar: cantidad }, pais);
-        return {
-          ...base,
-          ok: true,
-          dias: [diaOrigen, { jornada: destino.jornada, registro: registroDe(c.cd, destino.jornada, c.fecha, dia) }],
-        };
-      } catch (e) {
-        // No llegó a la otra jornada: se devuelve lo descontado, como estaba
-        const motivo = (e as Error).message;
-        try {
-          const vuelta = await this.pickings.cambiarDia(
-            origen.scheduleId,
-            c.fecha,
-            { assigned: Number(quitado.antes.assigned ?? 0), active: !!quitado.antes.active },
-            pais,
-          );
-          return {
-            ...base,
-            ok: false,
-            error: `no se pudo sumar a ${destino.jornada} (${motivo}); se devolvió lo descontado a ${origen.jornada}`,
-            dias: [{ jornada: origen.jornada, registro: registroDe(c.cd, origen.jornada, c.fecha, vuelta.despues) }],
-          };
-        } catch {
-          return {
-            ...base,
-            ok: false,
-            error: `se descontaron ${cantidad} de ${origen.jornada} pero no se pudieron sumar a ${destino.jornada} (${motivo}) ni devolver: revísalo en Ripley`,
-            dias: [diaOrigen],
-          };
-        }
-      }
-    } catch (e) {
-      this.logger.warn(`Picking de ${c.cd} ${c.jornada} el ${c.fecha}: ${(e as Error).message}`);
-      return { ...base, ok: false, error: (e as Error).message };
+      const vuelta = await this.pickings.cambiarDia(
+        origen.agenda.scheduleId,
+        c.fecha,
+        { assigned: Number(origen.antes.assigned ?? 0), active: !!origen.antes.active },
+        pais,
+      );
+      return {
+        ...base,
+        ok: false,
+        error: `no se pudo sumar a ${destino.jornada} (${motivo}); se devolvió lo descontado a ${origen.agenda.jornada}`,
+        dias: [
+          {
+            jornada: origen.agenda.jornada,
+            registro: registroDe(c.cd, origen.agenda.jornada, c.fecha, vuelta.despues),
+          },
+        ],
+      };
+    } catch {
+      return {
+        ...base,
+        ok: false,
+        error: `se descontaron ${cantidad} de ${origen.agenda.jornada} pero no se pudieron sumar a ${destino.jornada} (${motivo}) ni devolver: revísalo en Ripley`,
+        dias: [
+          { jornada: origen.agenda.jornada, registro: registroDe(c.cd, origen.agenda.jornada, c.fecha, origen.dia) },
+        ],
+      };
     }
   }
 
@@ -353,43 +470,6 @@ export class PickingCdsService {
     const agenda: AgendaIdsCd | undefined = deLaJornada.find((x) => x.activa) ?? deLaJornada[0];
     if (!agenda) throw new Error(`${nombreCd(cd)} no tiene agenda de picking para la jornada ${jornada}.`);
     return agenda;
-  }
-
-  /**
-   * Cambia un día en Ripley y lo vuelve a leer para devolver cómo quedó. Si la
-   * capacidad queda por debajo de lo utilizado, el día se manda desactivado;
-   * un día en negativo no se activa (sale con su error).
-   *
-   * Que Ripley responda bien no basta: si el día no quedó como se pidió, sale con error.
-   */
-  private async aplicar(
-    agenda: AgendaIdsCd,
-    fecha: string,
-    c: Pick<CambioPickingCds, 'asignado' | 'sumar' | 'activa'>,
-    pais: string,
-  ): Promise<{ antes: CapacityByDay; dia: CapacityByDay }> {
-    const conCapacidad = c.asignado !== undefined || c.sumar !== undefined;
-    const { antes, despues } = await this.pickings.cambiarDia(
-      agenda.scheduleId,
-      fecha,
-      { assigned: c.asignado, sumar: c.sumar, active: c.activa },
-      pais,
-      { sinNegativo: true, desactivarEnNegativo: conCapacidad },
-    );
-    // Cómo quedó de verdad
-    const leidos =
-      (await this.pickings.obtener(agenda.scheduleId, isoToRipleyDate(fecha), pais))?.capacityByDayArray ?? [];
-    const dia = leidos.find((d) => soloFecha(d.day) === fecha) ?? despues;
-    const asignado = Number(dia.assigned ?? 0);
-    const utilizado = Number(dia.occupied ?? 0);
-    if (!!dia.active !== !!despues.active)
-      throw new Error(
-        `Ripley respondió bien, pero el día sigue ${dia.active ? 'activo' : 'desactivado'}` +
-          (asignado < utilizado ? ` (está en negativo: ${utilizado} utilizado y ${asignado} asignado).` : '.'),
-      );
-    if (conCapacidad && asignado !== Number(despues.assigned))
-      throw new Error(`Ripley respondió bien, pero la capacidad quedó en ${asignado} y no en ${despues.assigned}.`);
-    return { antes, dia };
   }
 
   /**

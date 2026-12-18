@@ -1,8 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import { PickingService } from '../../agendas/picking/picking.service.js';
-import { soloFecha } from '../../nucleo/fechas.js';
-import type { CapacityByDay } from '../../ripley/interfaces/ripley.interface.js';
-import { isoToRipleyDate } from '../../ripley/utils/date.util.js';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { enParalelo } from '../../nucleo/lotes.util.js';
@@ -11,13 +8,19 @@ import { firmaPicking } from './configuracion-st.js';
 import { DatosStService, MARCA_CAMBIO, type ActualizacionSt } from './datos-st.service.js';
 import type { DiaSt, IdsAgendaSt, PasoSt, ReporteSt, TablaPickingSt } from './interfaces/reporte-st.interface.js';
 import { porFecha, totalizar } from './reporte-st.calculo.js';
-import { TIENDAS_A_LA_VEZ } from './reporte-st.service.js';
 
 /** Cuántos días se pueden cambiar de una vez (una columna entera cabe de sobra) */
 export const CAMBIOS_MAXIMOS = 300;
 /** Cuántos días con error se nombran al terminar; los demás se cuentan */
 const ERRORES_NOMBRADOS = 8;
 const SERVICIO: Record<TablaPickingSt, 'RT' | 'DT'> = { pickingRt: 'RT', pickingDt: 'DT' };
+/**
+ * Cuántas tiendas se cambian a la vez. Cada una es una lectura, un PUT y otra
+ * lectura seguidos: con varias en marcha, el carril de Ripley (que pone el
+ * freno de verdad) siempre tiene algo que mandar.
+ */
+const AGENDAS_A_LA_VEZ = 6;
+const SE_CANCELO = 'No se mandó: se canceló.';
 
 /** Un día de una tienda del picking: su asignado, si está activo, o los dos */
 export interface CambioPickingSt {
@@ -176,28 +179,55 @@ export class PickingStService {
     por: string | null,
   ): Promise<ResultadoEdicionPickingSt> {
     const servicio = SERVICIO[tabla];
+    const resultados: (ResultadoCambioPickingSt | undefined)[] = cambios.map(() => undefined);
     let hechas = 0;
     let cancelada = false;
-    try {
-      const resultados = await enParalelo(cambios, TIENDAS_A_LA_VEZ, async (c): Promise<ResultadoCambioPickingSt> => {
-        const base = { codigo: c.codigo, fecha: c.fecha };
-        if (cancelada) return { ...base, ok: false, error: 'No se mandó: se canceló.' };
-        const r = await this.uno(c, servicio, o, a.pais);
-        // El avance, como en una actualización: si ya no sigue en curso (la cancelaron), no se manda nada más
-        const paso = o.pasos.find((p) => p.titulo === o.grupoDe(c.codigo));
+    /** El avance, como en una actualización: si ya no sigue en curso (la cancelaron), no se manda nada más */
+    const avanzar = async (indices: number[]) => {
+      for (const i of indices) {
+        const paso = o.pasos.find((p) => p.titulo === o.grupoDe(cambios[i].codigo));
         if (paso) {
           paso.hechas++;
-          if (!r.ok) paso.errores++;
+          if (!resultados[i]?.ok) paso.errores++;
         }
-        hechas++;
-        if (!(await this.datos.latir(a.id, { hechas, actual: c.codigo, pasos: o.pasos }))) cancelada = true;
-        return r;
+      }
+      hechas += indices.length;
+      if (!(await this.datos.latir(a.id, { hechas, actual: cambios[indices.at(-1)!].codigo, pasos: o.pasos })))
+        cancelada = true;
+    };
+    try {
+      // Los días van juntos por agenda: una lectura y un PUT por tienda, no por día
+      const porAgenda = new Map<string, number[]>();
+      const sinAgenda: number[] = [];
+      cambios.forEach((c, i) => {
+        const r = this.agenda(c.codigo, servicio, o);
+        if ('error' in r) {
+          resultados[i] = { codigo: c.codigo, fecha: c.fecha, ok: false, error: r.error };
+          sinAgenda.push(i);
+        } else porAgenda.set(r.scheduleId, [...(porAgenda.get(r.scheduleId) ?? []), i]);
       });
-      const hechos = resultados.filter((x) => x.ok && x.dia);
+      if (sinAgenda.length) await avanzar(sinAgenda);
+      await enParalelo([...porAgenda], AGENDAS_A_LA_VEZ, async ([scheduleId, indices]) => {
+        if (cancelada) {
+          for (const i of indices)
+            resultados[i] = { codigo: cambios[i].codigo, fecha: cambios[i].fecha, ok: false, error: SE_CANCELO };
+          return;
+        }
+        const hechos = await this.aplicar(
+          scheduleId,
+          indices.map((i) => cambios[i]),
+          a.pais,
+          servicio,
+        );
+        indices.forEach((i, k) => (resultados[i] = hechos[k]));
+        await avanzar(indices);
+      });
+      const todos = resultados as ResultadoCambioPickingSt[];
+      const hechos = todos.filter((x) => x.ok && x.dia);
       const generado = hechos.length ? await this.corregirReporte(a.pais, tabla, hechos, por) : null;
-      const omitidos = cancelada ? cambios.length - hechas : 0;
-      const fallidos = resultados.length - hechos.length - omitidos;
-      const errores = resultados.filter((x) => !x.ok && x.error !== 'No se mandó: se canceló.');
+      const omitidos = todos.filter((x) => x.error === SE_CANCELO).length;
+      const fallidos = todos.length - hechos.length - omitidos;
+      const errores = todos.filter((x) => !x.ok && x.error !== SE_CANCELO);
       await this.datos.terminar(
         a.id,
         'terminada',
@@ -211,7 +241,7 @@ export class PickingStService {
           : null,
         { total: cambios.length, error: fallidos, sinDatos: 0, omitidas: omitidos },
       );
-      return { tabla, cambiados: hechos.length, fallidos, omitidos, resultados, generado };
+      return { tabla, cambiados: hechos.length, fallidos, omitidos, resultados: todos, generado };
     } catch (e) {
       this.logger.error(`Cambio del picking ${servicio} de ${a.pais}: ${(e as Error).message}`);
       await this.datos.terminar(a.id, 'fallida', (e as Error).message).catch(() => undefined);
@@ -219,38 +249,30 @@ export class PickingStService {
     }
   }
 
-  /** Un día: busca la agenda de la tienda y lo cambia. Nunca lanza: el error va en el resultado */
-  private async uno(
-    c: CambioPickingSt,
+  /** La agenda de picking de una tienda, de sus ids guardados */
+  private agenda(
+    codigo: string,
     servicio: 'RT' | 'DT',
     o: {
       tiendas: Map<string, { codigo: string; agenda: string }>;
       semillas: Map<string, unknown>;
       guardados: Map<string, { ids: unknown }>;
     },
-    pais: string,
-  ): Promise<ResultadoCambioPickingSt> {
-    const base = { codigo: c.codigo, fecha: c.fecha };
-    const t = o.tiendas.get(c.codigo);
-    if (!t) return { ...base, ok: false, error: `La tienda ${c.codigo} no está en el picking ${servicio}.` };
+  ): { scheduleId: string } | { error: string } {
+    const t = o.tiendas.get(codigo);
+    if (!t) return { error: `La tienda ${codigo} no está en el picking ${servicio}.` };
     const firma = firmaPicking(t.codigo, servicio, t.agenda);
     const ids = (o.guardados.get(firma)?.ids ?? o.semillas.get(firma)) as IdsAgendaSt | undefined;
     if (!ids?.scheduleId)
       return {
-        ...base,
-        ok: false,
-        error: `Todavía no se conoce la agenda de picking ${servicio} de ${c.codigo}: actualiza RT y DT y vuelve a intentarlo.`,
+        error: `Todavía no se conoce la agenda de picking ${servicio} de ${codigo}: actualiza RT y DT y vuelve a intentarlo.`,
       };
-    try {
-      return { ...base, ok: true, dia: await this.aplicar(ids.scheduleId, c, pais) };
-    } catch (e) {
-      this.logger.warn(`Picking ${servicio} de ${c.codigo} el ${c.fecha}: ${(e as Error).message}`);
-      return { ...base, ok: false, error: (e as Error).message };
-    }
+    return { scheduleId: ids.scheduleId };
   }
 
   /**
-   * Cambia un día en Ripley y lo vuelve a leer para devolver cómo quedó.
+   * Cambia en Ripley los días de una tienda (una agenda) de una vez y
+   * devuelve cómo quedó cada uno. Nunca lanza: el error va en el resultado.
    *
    * Ripley no enciende un día en negativo (más utilizado que asignado): para
    * activarlo con un asignado nuevo, primero se guarda el asignado y después
@@ -260,31 +282,57 @@ export class PickingStService {
    * Que Ripley responda bien no basta: si el día no quedó como se pidió (no
    * se encendió, por ejemplo), sale con error.
    */
-  private async aplicar(scheduleId: string, c: CambioPickingSt, pais: string): Promise<DiaSt> {
-    let ultimo: CapacityByDay;
-    if (c.activa === true && c.asignado !== undefined) {
-      await this.pickings.cambiarDia(scheduleId, c.fecha, { assigned: c.asignado }, pais);
-      ultimo = (await this.pickings.cambiarDia(scheduleId, c.fecha, { active: true }, pais, { sinNegativo: true }))
-        .despues;
-    } else {
-      ultimo = (
-        await this.pickings.cambiarDia(scheduleId, c.fecha, { assigned: c.asignado, active: c.activa }, pais, {
-          sinNegativo: true,
-        })
-      ).despues;
-    }
-    // Cómo quedó de verdad
-    const leidos = (await this.pickings.obtener(scheduleId, isoToRipleyDate(c.fecha), pais))?.capacityByDayArray ?? [];
-    const quedo = leidos.find((d) => soloFecha(d.day) === c.fecha) ?? ultimo;
-    const dia = porFecha([quedo]).get(c.fecha)!;
-    if (c.activa !== undefined && dia.activa !== c.activa)
-      throw new Error(
-        `Ripley respondió bien, pero el día sigue ${dia.activa ? 'activo' : 'desactivado'}` +
-          (dia.disponible < 0 ? ` (está en negativo: ${dia.utilizado} utilizado y ${dia.asignado} asignado).` : '.'),
+  private async aplicar(
+    scheduleId: string,
+    cambios: CambioPickingSt[],
+    pais: string,
+    servicio: 'RT' | 'DT',
+  ): Promise<ResultadoCambioPickingSt[]> {
+    const enDosPasos = (c: CambioPickingSt) => c.activa === true && c.asignado !== undefined;
+    // 1. Todos de una vez; los de dos pasos, solo el asignado
+    const primero = await this.pickings.cambiarDias(
+      scheduleId,
+      cambios.map((c) => ({
+        dia: c.fecha,
+        assigned: c.asignado,
+        active: enDosPasos(c) ? undefined : c.activa,
+        sinNegativo: true,
+      })),
+      pais,
+    );
+    const dias = [...primero.dias];
+    // 2. Se encienden los de dos pasos que guardaron su asignado
+    const encender = cambios.map((c, k) => k).filter((k) => enDosPasos(cambios[k]) && !dias[k].error);
+    if (encender.length) {
+      const segundo = await this.pickings.cambiarDias(
+        scheduleId,
+        encender.map((k) => ({ dia: cambios[k].fecha, active: true, sinNegativo: true })),
+        pais,
+        primero.leido,
       );
-    if (c.asignado !== undefined && dia.asignado !== c.asignado)
-      throw new Error(`Ripley respondió bien, pero el asignado quedó en ${dia.asignado} y no en ${c.asignado}.`);
-    return dia;
+      encender.forEach((k, n) => (dias[k] = segundo.dias[n]));
+    }
+    return cambios.map((c, k) => {
+      const base = { codigo: c.codigo, fecha: c.fecha };
+      const d = dias[k];
+      try {
+        if (d.error) throw new Error(d.error);
+        const dia = porFecha([d.quedo ?? d.pedido!]).get(c.fecha)!;
+        if (c.activa !== undefined && dia.activa !== c.activa)
+          throw new Error(
+            `Ripley respondió bien, pero el día sigue ${dia.activa ? 'activo' : 'desactivado'}` +
+              (dia.disponible < 0
+                ? ` (está en negativo: ${dia.utilizado} utilizado y ${dia.asignado} asignado).`
+                : '.'),
+          );
+        if (c.asignado !== undefined && dia.asignado !== c.asignado)
+          throw new Error(`Ripley respondió bien, pero el asignado quedó en ${dia.asignado} y no en ${c.asignado}.`);
+        return { ...base, ok: true, dia };
+      } catch (e) {
+        this.logger.warn(`Picking ${servicio} de ${c.codigo} el ${c.fecha}: ${(e as Error).message}`);
+        return { ...base, ok: false, error: (e as Error).message };
+      }
+    });
   }
 
   /**

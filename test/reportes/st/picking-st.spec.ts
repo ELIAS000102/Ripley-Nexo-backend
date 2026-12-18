@@ -1,6 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import type { PickingService } from '../../../src/agendas/picking/picking.service.js';
 import type { ContextoPeticion } from '../../../src/nucleo/contexto/contexto-peticion.service.js';
 import type { CatalogosRipleyService } from '../../../src/ripley/catalogos.service.js';
 import type { RipleyHttpService } from '../../../src/ripley/ripley-http.service.js';
@@ -8,6 +7,7 @@ import { PickingService as PickingReal } from '../../../src/agendas/picking/pick
 import type { ConfiguracionStService } from '../../../src/reportes/st/configuracion-st.service.js';
 import { firmaPicking } from '../../../src/reportes/st/configuracion-st.js';
 import { DatosStService } from '../../../src/reportes/st/datos-st.service.js';
+import { ripleyPickingFalso } from '../../fixtures/ripley-picking-falso.js';
 import type { DiaSt, ReporteSt } from '../../../src/reportes/st/interfaces/reporte-st.interface.js';
 import {
   normalizarCambiosPicking,
@@ -73,7 +73,13 @@ function reporte(): ReporteSt {
 }
 
 function montar(
-  o: { enCurso?: 'actualizacion' | 'cambio'; falla?: string; negativo?: string; cancelarTras?: number } = {},
+  o: {
+    enCurso?: 'actualizacion' | 'cambio';
+    falla?: string;
+    negativo?: string;
+    cancelarTras?: number;
+    soloElPrimero?: boolean;
+  } = {},
 ) {
   const guardado: { r: ReporteSt | null } = { r: null };
   let latidos = 0;
@@ -114,63 +120,35 @@ function montar(
     }),
   } as unknown as ConfiguracionStService;
   // Un Ripley de mentira que recuerda cada día: arranca cerrado, con 40 utilizado (o en negativo)
-  const ripley = new Map<string, { day: string; assigned: number; occupied: number; active: boolean }>();
-  const dia = (scheduleId: string, fecha: string) => {
-    const k = `${scheduleId}|${fecha}`;
-    if (!ripley.has(k))
-      ripley.set(k, {
-        day: `${fecha}T03:00:00.000Z`,
-        assigned: o.negativo === scheduleId ? 30 : 135,
-        occupied: 40,
-        active: false,
-      });
-    return ripley.get(k)!;
-  };
-  const cambiarDia = vi.fn(
-    async (
-      scheduleId: string,
-      fecha: string,
-      c: { assigned?: number; active?: boolean },
-      _pais: string,
-      op: { sinNegativo?: boolean } = {},
-    ) => {
-      if (o.falla === scheduleId) throw new Error('Ripley no respondió');
-      const antes = { ...dia(scheduleId, fecha) };
-      const despues = { ...antes, assigned: c.assigned ?? antes.assigned, active: c.active ?? antes.active };
-      if (op.sinNegativo && despues.active && !antes.active && despues.assigned < antes.occupied)
-        throw new Error('El día está en negativo');
-      // Como Ripley: un día en negativo no se enciende aunque responda bien
-      const enciende = despues.active && despues.assigned < despues.occupied && !antes.active;
-      ripley.set(`${scheduleId}|${fecha}`, { ...despues, active: enciende ? false : despues.active });
-      return { antes, despues, respuesta: {} };
-    },
+  const fake = ripleyPickingFalso(
+    Object.fromEntries(
+      ['sch-46', 'sch-48'].flatMap((id) =>
+        FECHAS.map((f) => [`${id}|${f}`, { assigned: o.negativo === id ? 30 : 135, occupied: 40, active: false }]),
+      ),
+    ),
+    { falla: o.falla ? [o.falla] : [], soloElPrimero: o.soloElPrimero },
   );
-  const obtener = vi.fn(async (scheduleId: string, desde: string) => {
-    const fecha = desde.split('-').reverse().join('-');
-    return { capacityByDayArray: [dia(scheduleId, fecha)] };
-  });
   const contexto = {
     registrarCambio: vi.fn(),
     identificarUsuario: vi.fn(),
     ejecutar: (fn: () => unknown) => fn(),
   } as unknown as ContextoPeticion;
-  const s = new PickingStService(configuracion, datos, { cambiarDia, obtener } as unknown as PickingService, contexto);
+  const s = new PickingStService(configuracion, datos, fake.pickings, contexto);
   /** Lanza el cambio y espera a que termine, como lo vería el panel al final */
   const editar = async (entrada: { tabla: string; cambios: CambioPickingSt[] }) => {
     const fila = await s.editar('CL', entrada, ANA);
     return { fila, ...(await s.terminado(fila.id)!) };
   };
-  return { s, editar, cambiarDia, datos, guardado, contexto };
+  return { s, editar, datos, guardado, contexto, ...fake };
 }
 
 describe('Reporte ST: cambiar días de los pickings', () => {
   it('cambia el asignado en Ripley y corrige el día y los totales del reporte', async () => {
-    const { editar, cambiarDia, guardado } = montar();
+    const { editar, puts, dia: enRipley, guardado } = montar();
     const r = await editar({ tabla: 'pickingRt', cambios: [{ codigo: '10046', fecha: FECHAS[1], asignado: 200 }] });
 
-    expect(cambiarDia).toHaveBeenCalledWith('sch-46', FECHAS[1], { assigned: 200, active: undefined }, 'CL', {
-      sinNegativo: true,
-    });
+    expect(puts()).toEqual([{ agenda: 'sch-46', dias: [FECHAS[1]] }]);
+    expect(enRipley('sch-46', FECHAS[1])).toMatchObject({ assigned: 200, active: false });
     expect(r).toMatchObject({ cambiados: 1, fallidos: 0 });
     expect(r.resultados[0].dia).toMatchObject({ fecha: FECHAS[1], asignado: 200, utilizado: 40, activa: false });
     const g = guardado.r!.picking!.pickingRt.grupos[0];
@@ -210,35 +188,35 @@ describe('Reporte ST: cambiar días de los pickings', () => {
   });
 
   it('con un asignado nuevo, primero lo guarda y después lo enciende (como a mano)', async () => {
-    const { editar, cambiarDia } = montar({ negativo: 'sch-46' });
+    const { editar, put, lecturas } = montar({ negativo: 'sch-46' });
     const r = await editar({
       tabla: 'pickingRt',
       cambios: [{ codigo: '10046', fecha: FECHAS[1], asignado: 40, activa: true }],
     });
-    expect(cambiarDia.mock.calls.map((c) => c[2])).toEqual([{ assigned: 40 }, { active: true }]);
+    const enviados = put.mock.calls.map((c) => c[2].capacities.map(({ assigned, active }) => ({ assigned, active })));
+    expect(enviados).toEqual([[{ assigned: 40, active: false }], [{ assigned: 40, active: true }]]);
+    // El segundo paso parte de lo que se leyó después del primero: no lee otra vez antes
+    expect(lecturas).toHaveBeenCalledTimes(3);
     expect(r.resultados[0]).toMatchObject({ ok: true, dia: { asignado: 40, activa: true, disponible: 0 } });
   });
 
   it('si Ripley responde bien pero el día no cambió, lo dice', async () => {
-    const { editar, cambiarDia } = montar({ negativo: 'sch-46' });
-    // Se salta la comprobación previa: Ripley "acepta" y no lo enciende
-    cambiarDia.mockImplementationOnce(async (_id: string, fecha: string) => {
-      const d = { day: `${fecha}T03:00:00.000Z`, assigned: 30, occupied: 40, active: false };
-      return { antes: d, despues: { ...d, active: true }, respuesta: {} };
-    });
+    const { editar, put } = montar();
+    // Ripley "acepta" y no guarda nada
+    put.mockImplementationOnce(async () => ({}));
     const r = await editar({
       tabla: 'pickingRt',
       cambios: [{ codigo: '10046', fecha: FECHAS[1], activa: true }],
     });
-    expect(r.resultados[0].error).toMatch(/sigue desactivado \(está en negativo: 40 utilizado y 30 asignado\)/);
+    expect(r.resultados[0].error).toBe('Ripley respondió bien, pero el día sigue desactivado.');
   });
 
   it('no cambia nada mientras alguien actualiza el reporte', async () => {
-    const { s, cambiarDia } = montar({ enCurso: 'actualizacion' });
+    const { s, put } = montar({ enCurso: 'actualizacion' });
     await expect(
       s.editar('CL', { tabla: 'pickingRt', cambios: [{ codigo: '10046', fecha: FECHAS[0], activa: false }] }, ANA),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(cambiarDia).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
   });
 
   it('sin ningún cambio hecho no toca el reporte', async () => {
@@ -270,7 +248,8 @@ describe('Reporte ST: cambiar días de los pickings', () => {
     expect(datos.crear).toHaveBeenCalledWith('CL', ANA, 4, expect.any(Array));
     await s.terminado(fila.id);
 
-    expect(vi.mocked(datos.latir).mock.calls.map((c) => c[1]?.hechas)).toEqual([1, 2, 3, 4]);
+    // Las que no tienen agenda salen al momento; después, una tienda (agenda) entera cada vez
+    expect(vi.mocked(datos.latir).mock.calls.map((c) => c[1]?.hechas)).toEqual([2, 3, 4]);
     expect(fila.pasos.map((p) => [p.hechas, p.errores])).toEqual([
       [2, 1],
       [1, 1],
@@ -282,22 +261,54 @@ describe('Reporte ST: cambiar días de los pickings', () => {
     expect(resumen).toEqual({ total: 4, error: 3, sinDatos: 0, omitidas: 0 });
   });
 
-  it('si la cancelan, no manda los que faltan y corrige el reporte con los que hizo', async () => {
-    const { editar, datos, cambiarDia, guardado } = montar({ cancelarTras: 0 });
+  it('si la cancelan, no manda los que faltan y no toca el reporte', async () => {
+    const { editar, datos, put, guardado } = montar({ cancelarTras: 0 });
+    // La que no tiene agenda sale al momento: con ese latido se ve que la cancelaron
     const r = await editar({
       tabla: 'pickingRt',
-      cambios: ['10046', '10048', '10099', '10046'].map((codigo, i) => ({
-        codigo,
-        fecha: i === 3 ? FECHAS[0] : FECHAS[1],
-        activa: true,
-      })),
+      cambios: ['10099', '10046', '10048'].map((codigo) => ({ codigo, fecha: FECHAS[1], activa: true })),
     });
-    // Van de 3 en 3: los tres primeros ya estaban en marcha; el cuarto no se manda
-    expect(r).toMatchObject({ cambiados: 2, fallidos: 1, omitidos: 1 });
-    expect(r.resultados[3].error).toBe('No se mandó: se canceló.');
-    expect(cambiarDia).toHaveBeenCalledTimes(2);
-    expect(guardado.r!.editado).toMatchObject({ dias: 2 });
-    expect(vi.mocked(datos.terminar).mock.calls[0][3]).toEqual({ total: 4, error: 1, sinDatos: 0, omitidas: 1 });
+    expect(r).toMatchObject({ cambiados: 0, fallidos: 1, omitidos: 2 });
+    expect(r.resultados[1].error).toBe('No se mandó: se canceló.');
+    expect(put).not.toHaveBeenCalled();
+    expect(guardado.r).toBeNull();
+    expect(vi.mocked(datos.terminar).mock.calls[0][3]).toEqual({ total: 3, error: 1, sinDatos: 0, omitidas: 2 });
+  });
+
+  it('los días de una tienda van juntos: una lectura, un PUT y otra lectura', async () => {
+    const { editar, puts, lecturas, guardado } = montar();
+    const r = await editar({
+      tabla: 'pickingRt',
+      cambios: [
+        { codigo: '10046', fecha: FECHAS[0], asignado: 100 },
+        { codigo: '10046', fecha: FECHAS[1], activa: true },
+        { codigo: '10048', fecha: FECHAS[1], asignado: 60 },
+      ],
+    });
+    expect(r).toMatchObject({ cambiados: 3, fallidos: 0 });
+    expect(puts()).toEqual([
+      { agenda: 'sch-46', dias: FECHAS },
+      { agenda: 'sch-48', dias: [FECHAS[1]] },
+    ]);
+    expect(lecturas).toHaveBeenCalledTimes(4);
+    expect(guardado.r!.editado).toMatchObject({ dias: 3 });
+  });
+
+  it('si Ripley no guarda todos los días de una vez, los que faltan van uno a uno', async () => {
+    const { editar, puts, dia: enRipley } = montar({ soloElPrimero: true });
+    const r = await editar({
+      tabla: 'pickingRt',
+      cambios: [
+        { codigo: '10046', fecha: FECHAS[0], asignado: 100 },
+        { codigo: '10046', fecha: FECHAS[1], asignado: 90 },
+      ],
+    });
+    expect(r).toMatchObject({ cambiados: 2, fallidos: 0 });
+    expect(puts()).toEqual([
+      { agenda: 'sch-46', dias: FECHAS },
+      { agenda: 'sch-46', dias: [FECHAS[1]] },
+    ]);
+    expect(enRipley('sch-46', FECHAS[1])).toMatchObject({ assigned: 90 });
   });
 
   it('mientras otro cambia el picking, tampoco', async () => {

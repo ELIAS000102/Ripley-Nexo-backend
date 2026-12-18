@@ -9,6 +9,54 @@ import { ActualizarPickingBodyDto } from './dto/actualizar-picking.dto.js';
 import { RipleyApiError } from '../../ripley/ripley.errors.js';
 import { CapacitiesResponse, CapacityByDay, ScheduleConfig, ScheduleRow } from './interfaces/picking.interface.js';
 
+/** Un día de una agenda de picking que se cambia (`dia`: YYYY-MM-DD o ISO) */
+export interface CambioDiaPicking {
+  dia: string;
+  assigned?: number;
+  /** Suma (o resta) al asignado que tiene el día en Ripley */
+  sumar?: number;
+  active?: boolean;
+  /** No manda un día que se encendería en negativo (sale con su error) */
+  sinNegativo?: boolean;
+  /** Si el asignado queda por debajo de lo utilizado, el día se manda desactivado */
+  desactivarEnNegativo?: boolean;
+}
+
+/** Cómo salió un día de `cambiarDias` */
+export interface ResultadoDiaPicking {
+  /** YYYY-MM-DD */
+  dia: string;
+  /** Cómo estaba en Ripley */
+  antes?: CapacityByDay;
+  /** Lo que se mandó */
+  pedido?: CapacityByDay;
+  /** Cómo quedó, leído de Ripley después de guardar */
+  quedo?: CapacityByDay;
+  error?: string;
+}
+
+/**
+ * El asignado y el activo que se mandan de un día. Lo que no se cambia se queda
+ * como está; Ripley no enciende un día en negativo (más utilizado que
+ * asignado): con `sinNegativo` se dice antes de mandarlo.
+ */
+function calcularDia(
+  actual: CapacityByDay,
+  cambio: { assigned?: number; sumar?: number; active?: boolean },
+  opciones: { sinNegativo?: boolean; desactivarEnNegativo?: boolean },
+): { assigned: number; active: boolean } {
+  const assigned =
+    cambio.assigned ??
+    (cambio.sumar !== undefined ? Number(actual.assigned ?? 0) + cambio.sumar : Number(actual.assigned ?? 0));
+  const ocupado = Number(actual.occupied ?? 0);
+  const active = opciones.desactivarEnNegativo && assigned < ocupado ? false : (cambio.active ?? !!actual.active);
+  if (opciones.sinNegativo && active && !actual.active && assigned < ocupado)
+    throw new BadRequestException(
+      `El día está en negativo (${ocupado} utilizado y ${assigned} asignado) y así Ripley no lo activa: sube el asignado a ${ocupado} o más.`,
+    );
+  return { assigned, active };
+}
+
 /**
  * Agendas de picking de Ripley. Consulta capacidades por scheduleId y las actualiza
  * ("assigned"/"active") resolviendo el resto del payload — oficina, servicio y tipo
@@ -147,18 +195,7 @@ export class PickingService {
     }
 
     // Lo que se manda: solo assigned y active provienen del usuario
-    const assigned =
-      cambio.assigned ??
-      (cambio.sumar !== undefined
-        ? Number(diaActual.assigned ?? 0) + cambio.sumar
-        : Number(diaActual.assigned ?? 0));
-    // Ripley no enciende un día en negativo (más utilizado que asignado): se dice antes de mandarlo
-    const ocupado = Number(diaActual.occupied ?? 0);
-    const active = opciones.desactivarEnNegativo && assigned < ocupado ? false : (cambio.active ?? !!diaActual.active);
-    if (opciones.sinNegativo && active && !diaActual.active && assigned < ocupado)
-      throw new BadRequestException(
-        `El día está en negativo (${ocupado} utilizado y ${assigned} asignado) y así Ripley no lo activa: sube el asignado a ${ocupado} o más.`,
-      );
+    const { assigned, active } = calcularDia(diaActual, cambio, opciones);
 
     // 2-4. Configuración resuelta desde los catálogos
     const schedule = await this.resolverConfig(scheduleId, actual, pais);
@@ -195,6 +232,164 @@ export class PickingService {
       payload,
     );
     return { antes: diaActual, despues: { ...diaActual, assigned, active }, respuesta };
+  }
+
+  /**
+   * Cambia varios días de una misma agenda con una lectura, un PUT y otra
+   * lectura para ver cómo quedaron, en vez de las tres por día de `cambiarDia`.
+   * Ripley devuelve la agenda entera en cada GET, así que leerla una vez por
+   * día era lo que más tardaba.
+   *
+   * El PUT lleva todos los días en `capacities`. Si Ripley falla o no guarda
+   * alguno de una vez, esos se mandan uno a uno (con el valor ya calculado:
+   * `sumar` no se suma dos veces). Nunca lanza: el error de cada día va en su
+   * resultado, en el orden de `cambios`.
+   *
+   * Con `actual` (lo leído hace un momento, p. ej. el `leido` de una llamada
+   * anterior) se ahorra la primera lectura. Devuelve también `leido`: la
+   * agenda como quedó, para encadenar otra llamada.
+   */
+  async cambiarDias(
+    scheduleId: string,
+    cambios: CambioDiaPicking[],
+    pais = 'PE',
+    actual?: CapacitiesResponse | null,
+  ): Promise<{ dias: ResultadoDiaPicking[]; leido: CapacitiesResponse | null }> {
+    const dias: ResultadoDiaPicking[] = cambios.map((c) => ({ dia: soloFecha(c.dia) }));
+    if (!cambios.length) return { dias, leido: actual ?? null };
+    const fallar = (indices: number[], e: unknown) => {
+      for (const i of indices) dias[i].error ??= (e as Error).message;
+    };
+    const todos = cambios.map((_, i) => i);
+
+    // 1. Una lectura para todos los días (Ripley devuelve la agenda entera)
+    let leida = actual ?? null;
+    try {
+      leida ??= await this.obtener(scheduleId, isoToRipleyDate(dias.map((d) => d.dia).sort()[0]), pais);
+    } catch (e) {
+      fallar(todos, e);
+      return { dias, leido: null };
+    }
+    if (!Array.isArray(leida?.capacityByDayArray)) {
+      fallar(todos, new Error('No se pudo obtener el estado actual de la agenda de picking'));
+      return { dias, leido: leida };
+    }
+    const porDia = new Map(leida.capacityByDayArray.map((d) => [soloFecha(d.day), d]));
+
+    // 2. Lo que se manda de cada día; los que no se pueden mandar salen ya con su error
+    const vistos = new Set<string>();
+    const enviar: number[] = [];
+    cambios.forEach((c, i) => {
+      const d = dias[i];
+      const antes = porDia.get(d.dia);
+      if (vistos.has(d.dia)) return void (d.error = `El día ${d.dia} va dos veces en la misma tanda.`);
+      vistos.add(d.dia);
+      if (!antes) return void (d.error = `No se encontró el día ${d.dia} en la agenda ${scheduleId}`);
+      d.antes = antes;
+      try {
+        d.pedido = { ...antes, ...calcularDia(antes, c, c) };
+        enviar.push(i);
+      } catch (e) {
+        d.error = (e as Error).message;
+      }
+    });
+    if (!enviar.length) return { dias, leido: leida };
+
+    let schedule: ScheduleConfig;
+    try {
+      schedule = await this.resolverConfig(scheduleId, leida, pais);
+    } catch (e) {
+      fallar(enviar, e);
+      return { dias, leido: leida };
+    }
+    const url = `${this.ripley.endpoint('capacitiesPicking')}/${scheduleId}`;
+    const poner = (indices: number[]) =>
+      this.ripley.put(url, pais, {
+        capacities: indices.map((i) => {
+          const p = dias[i].pedido!;
+          return { day: p.day, occupied: p.occupied, assigned: p.assigned, active: p.active };
+        }),
+        schedules: [schedule],
+      });
+    // Uno a uno: los que fallan se quedan con su error
+    const unoAUno = async (indices: number[]) => {
+      const bien: number[] = [];
+      for (const i of indices) {
+        try {
+          await poner([i]);
+          bien.push(i);
+        } catch (e) {
+          fallar([i], e);
+        }
+      }
+      return bien;
+    };
+    const leer = async (indices: number[]) => {
+      try {
+        const r = await this.obtener(scheduleId, isoToRipleyDate(dias.map((d) => d.dia).sort()[0]), pais);
+        const leidos = new Map((r?.capacityByDayArray ?? []).map((d) => [soloFecha(d.day), d]));
+        for (const i of indices) dias[i].quedo = leidos.get(dias[i].dia) ?? dias[i].pedido;
+        return r ?? null;
+      } catch (e) {
+        // Ripley ya aceptó el PUT: se da por bueno lo que se pidió
+        this.logger.warn(`No se pudo volver a leer la agenda de picking ${scheduleId}: ${(e as Error).message}`);
+        for (const i of indices) dias[i].quedo = dias[i].pedido;
+        return null;
+      }
+    };
+    const quedoComoSePidio = (i: number) => {
+      const { pedido, quedo } = dias[i];
+      return (
+        !!quedo && !!quedo.active === !!pedido!.active && Number(quedo.assigned ?? 0) === Number(pedido!.assigned ?? 0)
+      );
+    };
+
+    // Para el registro de cambios: cómo estaban los días y cómo quedan
+    this.contexto.registrarCambio(
+      enviar.map((i) => ({
+        scheduleId,
+        day: dias[i].antes!.day,
+        assigned: dias[i].antes!.assigned,
+        active: dias[i].antes!.active,
+        occupied: dias[i].antes!.occupied,
+      })),
+      enviar.map((i) => ({
+        scheduleId,
+        day: dias[i].pedido!.day,
+        assigned: dias[i].pedido!.assigned,
+        active: dias[i].pedido!.active,
+      })),
+    );
+    this.logger.log(`Actualizando picking ${scheduleId} — ${enviar.length} día(s)`);
+
+    // 3. Un PUT con todos; si falla y van varios, uno a uno
+    let enviados = enviar;
+    try {
+      await poner(enviar);
+    } catch (e) {
+      if (enviar.length === 1) {
+        fallar(enviar, e);
+        return { dias, leido: leida };
+      }
+      this.logger.warn(
+        `El PUT de ${enviar.length} días de ${scheduleId} falló (${(e as Error).message}): van uno a uno`,
+      );
+      enviados = await unoAUno(enviar);
+      if (!enviados.length) return { dias, leido: leida };
+    }
+
+    // 4. Una lectura para ver cómo quedaron; los que no quedaron, otra vez uno a uno
+    // Sin poder releerla, `leido` va vacío: lo de antes ya no vale para encadenar otro cambio
+    let leido = await leer(enviados);
+    const sinGuardar = enviar.length > 1 && enviados === enviar ? enviados.filter((i) => !quedoComoSePidio(i)) : [];
+    if (sinGuardar.length) {
+      this.logger.warn(
+        `Ripley no guardó ${sinGuardar.length} de ${enviar.length} días de ${scheduleId} de una vez: van uno a uno`,
+      );
+      const reenviados = await unoAUno(sinGuardar);
+      if (reenviados.length) leido = await leer(reenviados);
+    }
+    return { dias, leido };
   }
 
   // ---------- Búsqueda por oficina y servicio ----------

@@ -1,6 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import type { PickingService } from '../../../src/agendas/picking/picking.service.js';
 import type { ContextoPeticion } from '../../../src/nucleo/contexto/contexto-peticion.service.js';
 import type { ConfiguracionCdsService } from '../../../src/reportes/cds/configuracion-cds.service.js';
 import type { DatosCdsService, ReporteCdsGuardado } from '../../../src/reportes/cds/datos-cds.service.js';
@@ -11,6 +10,7 @@ import {
   PickingCdsService,
   type CambioPickingCds,
 } from '../../../src/reportes/cds/picking-cds.service.js';
+import { ripleyPickingFalso } from '../../fixtures/ripley-picking-falso.js';
 
 /*
  * Cambiar días del picking de los CDs desde el reporte (clic derecho): la
@@ -115,56 +115,33 @@ function montar(
       ]),
     ),
   } as unknown as IdsCdsService;
-  // Un Ripley de mentira que recuerda cada día
-  const ripley = new Map<string, { day: string; assigned: number; occupied: number; active: boolean }>(
-    Object.entries(
-      o.inicial ?? {
-        'lur-am': { assigned: 100, occupied: 80, active: true },
-        'lur-pm': { assigned: 100, occupied: 20, active: true },
-        'hua-am': { assigned: 50, occupied: 10, active: false },
-      },
-    ).map(([k, v]) => [k, { day: `${F}T00:00:00.000Z`, ...v }]),
+  // Un Ripley de mentira que recuerda cada día, con el PickingService de verdad encima
+  const fake = ripleyPickingFalso(
+    Object.fromEntries(
+      Object.entries(
+        o.inicial ?? {
+          'lur-am': { assigned: 100, occupied: 80, active: true },
+          'lur-pm': { assigned: 100, occupied: 20, active: true },
+          'hua-am': { assigned: 50, occupied: 10, active: false },
+        },
+      ).map(([k, v]) => [`${k}|${F}`, v]),
+    ),
+    { falla: o.falla ? [o.falla] : [] },
   );
-  // Como el de verdad: suma al asignado de Ripley, desactiva en negativo y no enciende uno en negativo
-  const cambiarDia = vi.fn(
-    async (
-      scheduleId: string,
-      _fecha: string,
-      c: { assigned?: number; sumar?: number; active?: boolean },
-      _pais: string,
-      op: { sinNegativo?: boolean; desactivarEnNegativo?: boolean } = {},
-    ) => {
-      if (o.falla === scheduleId) throw new Error('Ripley no respondió');
-      const antes = { ...ripley.get(scheduleId)! };
-      const assigned = c.assigned ?? (c.sumar !== undefined ? antes.assigned + c.sumar : antes.assigned);
-      const active = op.desactivarEnNegativo && assigned < antes.occupied ? false : (c.active ?? antes.active);
-      if (op.sinNegativo && active && !antes.active && assigned < antes.occupied)
-        throw new BadRequestException('El día está en negativo y así Ripley no lo activa.');
-      const despues = { ...antes, assigned, active };
-      ripley.set(scheduleId, despues);
-      return { antes, despues, respuesta: {} };
-    },
-  );
-  const obtener = vi.fn(async (scheduleId: string) => ({ capacityByDayArray: [ripley.get(scheduleId)!] }));
   const contexto = {
     registrarCambio: vi.fn(),
     identificarUsuario: vi.fn(),
     ejecutar: (fn: () => unknown) => fn(),
   } as unknown as ContextoPeticion;
-  const s = new PickingCdsService(
-    configuracion,
-    datos,
-    idsCds,
-    { cambiarDia, obtener } as unknown as PickingService,
-    contexto,
-  );
+  const s = new PickingCdsService(configuracion, datos, idsCds, fake.pickings, contexto);
   const editar = async (cambios: CambioPickingCds[]) => {
     const fila = await s.editar('CL', { cambios }, ANA);
     return { fila, ...(await s.terminado(fila.id)!) };
   };
   const reg = (cdCode: string, jornada: string) =>
     guardado.r!.registros.find((x) => x.cd === cdCode && x.jornada === jornada)!;
-  return { s, editar, cambiarDia, datos, guardado, ripley, reg };
+  const ripley = { get: (scheduleId: string) => fake.dia(scheduleId, F) };
+  return { s, editar, datos, guardado, ripley, reg, ...fake };
 }
 
 describe('Reporte de CDs: cambiar días del picking', () => {
@@ -178,13 +155,12 @@ describe('Reporte de CDs: cambiar días del picking', () => {
   });
 
   it('una capacidad negativa (o por debajo de lo utilizado) desactiva el día', async () => {
-    const { editar, reg, cambiarDia } = montar();
+    const { editar, reg } = montar();
     const r = await editar([
       { cd: '20026', jornada: 'AM', fecha: F, asignado: -5 },
       { cd: '20026', jornada: 'PM', fecha: F, asignado: 10 },
     ]);
     expect(r).toMatchObject({ cambiados: 2, fallidos: 0 });
-    expect(cambiarDia.mock.calls[0][4]).toEqual({ sinNegativo: true, desactivarEnNegativo: true });
     expect(reg('20026', 'AM')).toMatchObject({ asignado: -5, activo: false });
     expect(reg('20026', 'PM')).toMatchObject({ asignado: 10, activo: false });
   });
@@ -263,6 +239,24 @@ describe('Reporte de CDs: cambiar días del picking', () => {
     expect(resumen).toMatchObject({ total: 3, error: 1, omitidas: 0 });
   });
 
+  it('las jornadas de un CD van cada una con su PUT, y en dos rondas si se reasigna', async () => {
+    const { editar, puts } = montar();
+    const r = await editar([
+      { cd: '20026', jornada: 'PM', fecha: F, reasignar: { jornada: 'AM', cantidad: 10 } },
+      { cd: '20027', jornada: 'AM', fecha: F, activa: true },
+    ]);
+    expect(r).toMatchObject({ cambiados: 2, fallidos: 0 });
+    // Primero lo que se descuenta y los cambios sueltos; después, lo que se suma
+    expect(puts().map((p) => p.agenda)).toEqual(['lur-pm', 'hua-am', 'lur-am']);
+  });
+
+  it('reasignar a una jornada sin agenda no descuenta nada', async () => {
+    const { editar, put } = montar();
+    const r = await editar([{ cd: '20027', jornada: 'AM', fecha: F, reasignar: { jornada: 'PM', cantidad: 5 } }]);
+    expect(r.resultados[0].error).toMatch(/no tiene agenda de picking para la jornada PM/);
+    expect(put).not.toHaveBeenCalled();
+  });
+
   it('una jornada sin agenda guardada sale con su error', async () => {
     const { editar } = montar();
     const r = await editar([{ cd: '20027', jornada: 'PM', fecha: F, activa: true }]);
@@ -270,11 +264,11 @@ describe('Reporte de CDs: cambiar días del picking', () => {
   });
 
   it('no cambia nada mientras alguien actualiza el reporte', async () => {
-    const { s, cambiarDia } = montar({ enCurso: true });
+    const { s, put } = montar({ enCurso: true });
     await expect(
       s.editar('CL', { cambios: [{ cd: '20026', jornada: 'AM', fecha: F, activa: false }] }, ANA),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(cambiarDia).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
   });
 });
 
