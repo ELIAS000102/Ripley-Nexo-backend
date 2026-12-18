@@ -16,7 +16,14 @@ import type {
   FilaReporteG12,
   SimulacionG12,
 } from '../../../src/reportes/g12/interfaces/g12.interface.js';
-import { buscarEnGrupo, compararFila, horaDeCorte, ventaDe } from '../../../src/reportes/g12/leadtime-g12.js';
+import {
+  buscarEnGrupo,
+  compararFila,
+  diaDeRipley,
+  horaDeCorte,
+  normalizarConfiguracionLeadTime,
+  ventaDe,
+} from '../../../src/reportes/g12/leadtime-g12.js';
 import { LeadTimeG12Service } from '../../../src/reportes/g12/leadtime-g12.service.js';
 import { supabaseEnMemoria, type Fila } from '../../fixtures/supabase-memoria.js';
 
@@ -110,20 +117,57 @@ describe('La hora de corte y el día de venta', () => {
     expect(horaDeCorte(null)).toBeNull();
   });
 
-  it('la venta es la del simulador en la hora del país; pasado el corte, el día siguiente', () => {
-    // 12:00 en Lima
-    expect(ventaDe(sim({ venta: '2026-12-01T17:00:00.000Z' }), 'PE', 'x').venta).toBe('2026-12-01');
-    // 22:00 en Lima del 1, con corte a las 21:00
-    const tarde = ventaDe(sim({ venta: '2026-12-02T03:00:00.000Z' }), 'PE', 'x');
-    expect(tarde).toEqual({ ventaEn: '2026-12-02T03:00:00.000Z', corte: '21:00', venta: '2026-12-02' });
+  it('la venta es la del simulador tal cual (Ripley pone la hora del país con Z); pasado el corte, el día siguiente', () => {
+    // 12:00 del 1 en Lima, como lo manda Ripley
+    expect(ventaDe(sim({ venta: '2026-12-01T12:00:00.000Z' }), 'PE', 'x').venta).toBe('2026-12-01');
+    // 22:00 del 1, con corte a las 21:00
+    const tarde = ventaDe(sim({ venta: '2026-12-01T22:00:00.000Z' }), 'PE', 'x');
+    expect(tarde).toEqual({
+      ventaEn: '2026-12-01T22:00:00.000Z',
+      corte: '21:00',
+      corteOrigen: 'simulador',
+      corteSimulador: '21:00',
+      venta: '2026-12-02',
+      ventaRipley: '2026-12-02',
+    });
+    // 01:56 del 18 no se pasa a UTC−5 (antes salía el 17 a las 20:56)
+    expect(ventaDe(sim({ venta: '2026-12-18T01:56:00.000Z', corte: '19:00' }), 'PE', 'x').venta).toBe('2026-12-18');
   });
 
-  it('sin traza, cuando se generó el cuadro y sin corte', () => {
+  it('sin traza, cuando se generó el cuadro (un instante de verdad, en la hora del país) y sin corte', () => {
     expect(ventaDe(sim({}), 'PE', '2026-12-01T17:00:00.000Z')).toEqual({
       ventaEn: null,
       corte: null,
+      corteOrigen: null,
+      corteSimulador: null,
       venta: '2026-12-01',
+      ventaRipley: null,
     });
+  });
+
+  it('la hora de corte puesta a mano manda sobre la del simulador', () => {
+    const v = ventaDe(sim({ venta: '2026-12-01T18:30:00.000Z', corte: '21:00' }), 'PE', 'x', {
+      corte: '18:00',
+      origen: 'fila',
+    });
+    // Para la teórica cuenta el día siguiente; Ripley contó el mismo día
+    expect(v).toMatchObject({
+      corte: '18:00',
+      corteOrigen: 'fila',
+      corteSimulador: '21:00',
+      venta: '2026-12-02',
+      ventaRipley: '2026-12-01',
+    });
+  });
+
+  it('lee los días de Ripley en ISO o como "21/12/2026"; lo demás, null', () => {
+    expect(diaDeRipley('2026-12-21T00:00:00.000Z')).toBe('2026-12-21');
+    expect(diaDeRipley('21/12/2026')).toBe('2026-12-21');
+    expect(diaDeRipley('1/2/2027 10:00')).toBe('2027-02-01');
+    expect(diaDeRipley('—')).toBeNull();
+    expect(diaDeRipley('31/02/2026')).toBeNull();
+    expect(diaDeRipley('01/13/2026')).toBeNull();
+    expect(diaDeRipley(null)).toBeNull();
   });
 });
 
@@ -152,11 +196,52 @@ describe('Una fila comparada', () => {
       motivo: null,
     });
     expect(f.etapas).toEqual([
-      { etapa: 'picking', teorica: '2026-12-01', simulada: '2026-12-01' },
-      { etapa: 'transferencia', teorica: '2026-12-02', simulada: '2026-12-02' },
-      { etapa: 'recepcion', teorica: '2026-12-03', simulada: '2026-12-03' },
-      { etapa: 'despacho', teorica: '2026-12-03', simulada: null },
+      { etapa: 'picking', teorica: '2026-12-01', simulada: '2026-12-01', desfase: 0 },
+      { etapa: 'transferencia', teorica: '2026-12-02', simulada: '2026-12-02', desfase: 0 },
+      { etapa: 'recepcion', teorica: '2026-12-03', simulada: '2026-12-03', desfase: 0 },
+      { etapa: 'despacho', teorica: '2026-12-03', simulada: null, desfase: null },
     ]);
+  });
+
+  it('las etapas leen el recorrido como el detalle de la plantilla ("21/12/2026"), sin días corridos (Primavera, RT)', () => {
+    // Lo que mandó Ripley el 18/12 a las 01:56: Agenda de Picking +3 → 21-Dic, Holgura +1 → entrega 22-Dic
+    const s = sim({ fecha: '2026-12-22', venta: '2026-12-18T01:56:00.000Z', corte: '19:00', operador: '20023' });
+    s.traza!.recorrido = [
+      {
+        secuencia: 1,
+        origen: '20023',
+        origenNombre: 'Ripley Primavera',
+        destino: '20023',
+        destinoNombre: 'Primavera',
+        planificacionPicking: '21/12/2026',
+        picking: '21/12/2026',
+        transferenciaOpl: null,
+        transferencia: '—',
+        recepcion: '',
+        despacho: '22/12/2026',
+      },
+    ];
+    const matriz: FechasDeCodigo = {
+      codigo: '20023',
+      nombre: 'Primavera',
+      usada: 'Regular',
+      venta: '2026-12-18',
+      porEtapa: [
+        { etapa: 'venta', dia: 'V', fecha: '2026-12-18' },
+        { etapa: 'picking', dia: 'V', fecha: '2026-12-18' },
+        { etapa: 'despacho', dia: 'S', fecha: '2026-12-19' },
+      ],
+      despacho: '2026-12-19',
+      diasHastaDespacho: 1,
+    };
+    const f = compararFila(fila('Primavera', '2026-12-22', [s]), 'PE', 'x', MATRIZ, [matriz]);
+    expect(f).toMatchObject({ ventaEn: '2026-12-18T01:56:00.000Z', venta: '2026-12-18', desfase: 3, estado: 'atraso' });
+    expect(f.etapas).toEqual([
+      { etapa: 'venta', teorica: '2026-12-18', simulada: '2026-12-18', desfase: 0 },
+      { etapa: 'picking', teorica: '2026-12-18', simulada: '2026-12-21', desfase: 3 },
+      { etapa: 'despacho', teorica: '2026-12-19', simulada: '2026-12-22', desfase: 3 },
+    ]);
+    expect(JSON.stringify(f)).not.toMatch(/undefined|NaN/);
   });
 
   it('después: ATRASO; antes: ADELANTO', () => {
@@ -334,7 +419,12 @@ function montar(config: ConfiguracionG12 | null, cuadros: Fila[] = []) {
     undefined,
     grupos,
   );
-  return { tablas, calcular, configuracion, leadTime: new LeadTimeG12Service(configuracion, cuadrosG12, grupos) };
+  return {
+    tablas,
+    calcular,
+    configuracion,
+    leadTime: new LeadTimeG12Service(configuracion, cuadrosG12, grupos, new ConfiguracionReportesService(supabase)),
+  };
 }
 
 function configConPickup(grupo?: string | null): ConfiguracionG12 {
@@ -492,5 +582,109 @@ describe('El apartado Lead Time', () => {
       { id: GRUPO_MATRIZ, nombre: 'Matriz ST', tipo: 'matriz' },
       { id: GRUPO_MALLA, nombre: 'BT Provincia', tipo: 'malla' },
     ]);
+  });
+});
+
+describe('La hora de corte de Lead time, por cuadro o por fila', () => {
+  const cuadros = [{ clave: 'pickup_lima', titulo: 'Pickup in store - Lima', filas: ['San Isidro', 'Miraflores'] }];
+
+  it('se comprueba y se limpia: horas HH:MM, filas del cuadro, solo cuadros con simulación', () => {
+    expect(
+      normalizarConfiguracionLeadTime(
+        {
+          cuadros: [
+            { clave: 'pickup_lima', corte: '9:30', filas: [{ fila: ' Miraflores ', corte: '18:00' }] },
+            { clave: 'sfs' as never, corte: null, filas: [] },
+          ],
+        },
+        [...cuadros, { clave: 'sfs', titulo: 'Ship from store', filas: [] }],
+      ),
+    ).toEqual({
+      configuracion: {
+        cuadros: [{ clave: 'pickup_lima', corte: '09:30', filas: [{ fila: 'Miraflores', corte: '18:00' }] }],
+      },
+      errores: [],
+    });
+    expect(
+      normalizarConfiguracionLeadTime(
+        {
+          cuadros: [
+            {
+              clave: 'pickup_lima',
+              corte: '25:00',
+              filas: [
+                { fila: 'Surco', corte: '18:00' },
+                { fila: 'San Isidro', corte: '18:00' },
+                { fila: 'San Isidro', corte: '19:00' },
+              ],
+            },
+            { clave: 'store_to_store' as never, corte: '18:00', filas: [] },
+          ],
+        },
+        cuadros,
+      ).errores,
+    ).toEqual([
+      'Pickup in store - Lima: "25:00" no es una hora de corte (HH:MM).',
+      'Pickup in store - Lima: la fila "Surco" no está en el cuadro.',
+      'Pickup in store - Lima · San Isidro: viene dos veces.',
+      '"store_to_store" no es un cuadro con simulación.',
+    ]);
+  });
+
+  it('se guarda aparte del G12 y cambia el día de venta de la teórica (la fila manda sobre el cuadro)', async () => {
+    const generado = '2026-12-01T17:00:00.000Z';
+    // Venta a las 18:30: con el corte del simulador (21:00), el mismo día
+    const venta = '2026-12-01T18:30:00.000Z';
+    const { leadTime, calcular, tablas } = montar(configConPickup(GRUPO_MATRIZ), [
+      {
+        pais: 'PE',
+        clave: 'pickup_lima',
+        hoy: '2026-12-01',
+        generado,
+        componente: {
+          clave: 'pickup_lima',
+          titulo: 'Pickup in store - Lima',
+          receta: 'simulada',
+          filas: [
+            fila('San Isidro', '2026-12-03', [sim({ fecha: '2026-12-03', venta, operador: '20027' })]),
+            fila('Miraflores', '2026-12-04', [sim({ fecha: '2026-12-04', venta, operador: '20030' })]),
+          ],
+          total: {},
+        },
+        peticiones: [],
+        actualizacion_id: null,
+        usuario_email: null,
+      },
+    ]);
+
+    const vacia = await leadTime.leerConfiguracion('PE');
+    expect(vacia.configuracion).toEqual({ cuadros: [] });
+    expect(vacia.cuadros.find((c) => c.clave === 'pickup_lima')!.filas).toEqual(['San Isidro', 'Miraflores']);
+
+    const guardada = await leadTime.guardarConfiguracion(
+      'PE',
+      { cuadros: [{ clave: 'pickup_lima', corte: '18:00', filas: [{ fila: 'Miraflores', corte: '20:00' }] }] },
+      USUARIO,
+    );
+    expect(tablas.reportes.find((r) => r.tipo === 'g12_leadtime')!.configuracion).toEqual(guardada.configuracion);
+    // La configuración del G12 no se toca
+    expect(tablas.reportes.find((r) => r.tipo === 'g12')!.actualizado_en).toBe('v1');
+
+    const pickup = (await leadTime.comparar('PE')).cuadros.find((c) => c.clave === 'pickup_lima')!;
+    const [sanIsidro, miraflores] = pickup.filas;
+    // San Isidro con el corte del cuadro (18:00): la venta cuenta el día 2
+    expect(sanIsidro).toMatchObject({ corte: '18:00', corteOrigen: 'cuadro', venta: '2026-12-02' });
+    // Miraflores con el suyo (20:00): el día 1
+    expect(miraflores).toMatchObject({ corte: '20:00', corteOrigen: 'fila', venta: '2026-12-01' });
+    expect(calcular).toHaveBeenCalledWith(GRUPO_MATRIZ, '2026-12-02');
+    expect(calcular).toHaveBeenCalledWith(GRUPO_MATRIZ, '2026-12-01');
+
+    await expect(
+      leadTime.guardarConfiguracion(
+        'PE',
+        { cuadros: [{ clave: 'pickup_lima', corte: null, filas: [{ fila: 'Surco', corte: '18:00' }] }] },
+        USUARIO,
+      ),
+    ).rejects.toThrow(new BadRequestException('Pickup in store - Lima: la fila "Surco" no está en el cuadro.'));
   });
 });

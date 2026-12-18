@@ -591,6 +591,8 @@ export interface EtapaLeadTimeG12 {
   etapa: string;
   teorica: string | null;
   simulada: string | null;
+  /** Días de la teórica a la del simulador; null si falta alguna */
+  desfase: number | null;
 }
 
 /** Una fila de un cuadro, comparada */
@@ -603,8 +605,12 @@ export interface FilaLeadTimeG12 {
   /** Cómo se llama en la matriz o malla, y el código que encajó ("4014/S" en una malla) */
   nombre: string | null;
   codigoLeadtime: string | null;
-  /** La hora de corte de la opción del simulador (HH:MM) */
+  /** La hora de corte con la que se cuenta el día de venta (HH:MM): la puesta a mano o la del simulador */
   corte: string | null;
+  /** De dónde sale: la configuración de Lead time (de la fila o del cuadro) o el simulador */
+  corteOrigen: 'fila' | 'cuadro' | 'simulador' | null;
+  /** La hora de corte de la opción del simulador, aunque mande otra */
+  corteSimulador: string | null;
   /** El instante de la venta que simuló Ripley */
   ventaEn: string | null;
   /** El día de venta con el que se calcula la teórica: el de la venta o, pasado el corte, el siguiente */
@@ -633,6 +639,23 @@ export interface CuadroLeadTimeG12 {
   filas: FilaLeadTimeG12[];
   /** Algo que impide comparar: el grupo ya no existe, el cuadro no se ha generado… */
   aviso: string | null;
+}
+
+/**
+ * La configuración propia del apartado Lead Time (2026-12-18): la hora de corte
+ * con la que se cuenta el día de venta, por cuadro (todas sus filas) o por fila
+ * (manda sobre la del cuadro). Sin ninguna, la del simulador.
+ */
+export interface CorteLeadTimeCuadroG12 {
+  clave: ClaveComponente;
+  /** HH:MM para todas las filas del cuadro; null, la del simulador */
+  corte: string | null;
+  /** Las filas con su propia hora de corte */
+  filas: Array<{ fila: string; corte: string }>;
+}
+
+export interface ConfiguracionLeadTimeG12 {
+  cuadros: CorteLeadTimeCuadroG12[];
 }
 
 /** El apartado Lead Time del G12: se calcula al pedirlo, con lo guardado, sin ir a Ripley */

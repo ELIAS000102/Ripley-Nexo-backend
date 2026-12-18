@@ -29,6 +29,7 @@ import { nombreXlsxConfiguracion } from './configuracion-xlsx.js';
 import {
   CrearActualizacionG12Dto,
   GuardarConfiguracionG12Dto,
+  GuardarConfiguracionLeadTimeG12Dto,
   ListarActualizacionesG12Dto,
   OlvidarIdsG12Dto,
   ProbarG12Dto,
@@ -100,6 +101,45 @@ export class G12Controller {
   async verLeadTime(@Query() query: PaisDto) {
     if (!this.leadTime) throw new NotFoundException('El apartado Lead Time no está disponible.');
     return this.leadTime.comparar(query.pais ?? 'PE');
+  }
+
+  /**
+   * GET /reportes/g12/lead-time/configuracion?pais=PE — la configuración propia
+   * del apartado (la hora de corte por cuadro o por fila) y los cuadros con
+   * simulación y sus filas para elegir.
+   */
+  @Get('lead-time/configuracion')
+  async verConfiguracionLeadTime(@Query() query: PaisDto) {
+    if (!this.leadTime) throw new NotFoundException('El apartado Lead Time no está disponible.');
+    return this.leadTime.leerConfiguracion(query.pais ?? 'PE');
+  }
+
+  /**
+   * PUT /reportes/g12/lead-time/configuracion?pais=PE[&version=…] — la
+   * reemplaza entera. La hora de una fila manda sobre la de su cuadro; sin
+   * ninguna, la del simulador. Con `version`, 409 si otra persona guardó después.
+   */
+  @Auditar('reporte-g12.configurar-lead-time')
+  @Put('lead-time/configuracion')
+  async guardarConfiguracionLeadTime(
+    @Query() query: PaisDto,
+    @Body() body: GuardarConfiguracionLeadTimeG12Dto,
+    @Usuario() usuario: UsuarioAutenticado,
+    @Query('version') version?: string,
+  ) {
+    if (!this.leadTime) throw new NotFoundException('El apartado Lead Time no está disponible.');
+    return this.leadTime.guardarConfiguracion(
+      query.pais ?? 'PE',
+      {
+        cuadros: body.cuadros.map((c) => ({
+          clave: c.clave as ClaveComponente,
+          corte: c.corte ?? null,
+          filas: c.filas ?? [],
+        })),
+      },
+      usuario,
+      version,
+    );
   }
 
   /**

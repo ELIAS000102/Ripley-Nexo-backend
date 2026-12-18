@@ -248,3 +248,42 @@ export class ProbarG12Dto {
   @Type(() => BloqueG12Dto)
   bloque: BloqueG12Dto;
 }
+
+// ───────── Lead time: su configuración propia (2026-12-18) ─────────
+
+const HORA = /^\d{1,2}:\d{2}$/;
+
+class CorteFilaLeadTimeG12Dto {
+  @IsString()
+  @MaxLength(120)
+  fila: string;
+
+  @Matches(HORA, { message: 'la hora de corte de una fila va como HH:MM' })
+  corte: string;
+}
+
+class CorteCuadroLeadTimeG12Dto {
+  @IsIn(CLAVES_COMPONENTES)
+  clave: string;
+
+  /** HH:MM para todas sus filas; null o sin ella, la del simulador */
+  @IsOptional()
+  @Matches(HORA, { message: 'la hora de corte de un cuadro va como HH:MM' })
+  corte?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => CorteFilaLeadTimeG12Dto)
+  filas?: CorteFilaLeadTimeG12Dto[];
+}
+
+/** PUT /reportes/g12/lead-time/configuracion — la hora de corte por cuadro o por fila; la reemplaza entera */
+export class GuardarConfiguracionLeadTimeG12Dto {
+  @IsArray()
+  @ArrayMaxSize(CLAVES_COMPONENTES.length)
+  @ValidateNested({ each: true })
+  @Type(() => CorteCuadroLeadTimeG12Dto)
+  cuadros: CorteCuadroLeadTimeG12Dto[];
+}

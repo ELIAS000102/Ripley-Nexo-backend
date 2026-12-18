@@ -6,7 +6,7 @@ import { faltaEsquema, falloSupabase } from '../../nucleo/supabase/errores.js';
 const TABLA = 'reportes';
 
 /** Los reportes que guardan su configuración aquí */
-type TipoReporte = 'st' | 'cd' | 'g12';
+type TipoReporte = 'st' | 'cd' | 'g12' | 'g12_leadtime';
 
 /** Una fila de la tabla: la configuración de un reporte en un país */
 interface ConfiguracionGuardada<T> {
@@ -115,14 +115,18 @@ export class ConfiguracionReportesService {
     }
     const { data, error } = await this.supabase.admin
       .from(TABLA)
-      .upsert({
-        tipo,
-        pais,
-        configuracion,
-        actualizado_por: usuario.email ?? 'desconocido',
-        actualizado_por_id: usuario.id,
-        actualizado_en: new Date().toISOString(),
-      })
+      .upsert(
+        {
+          tipo,
+          pais,
+          configuracion,
+          actualizado_por: usuario.email ?? 'desconocido',
+          actualizado_por_id: usuario.id,
+          actualizado_en: new Date().toISOString(),
+        },
+        // La clave primaria: una fila por reporte y país
+        { onConflict: 'tipo,pais' },
+      )
       .select('actualizado_en')
       .single();
     if (error) this.fallo(error, `guardar la configuración del reporte ${tipo.toUpperCase()}`);
