@@ -148,7 +148,13 @@ export class ActualizadorStService {
     return { cancelada: true };
   }
 
-  /** Lo que está pasando en el país: lo pregunta cada panel abierto cada pocos segundos */
+  /** El del país leído ahora (sin la caché de 1 s): lo empuja «en vivo» a los paneles */
+  estadoAhora(pais: string): Promise<EstadoSt> {
+    this.estados.delete(pais);
+    return this.estado(pais);
+  }
+
+  /** Lo que está pasando en el país: lo lee el panel al abrir el reporte (después le llega «en vivo») */
   estado(pais: string): Promise<EstadoSt> {
     const guardado = this.estados.get(pais);
     if (guardado && guardado.hasta > Date.now()) return guardado.promesa;

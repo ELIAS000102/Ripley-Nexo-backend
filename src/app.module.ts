@@ -34,6 +34,7 @@ import { LeadTimeModule } from './lead_time/lead-time.module.js';
 import { TareasModule } from './tareas/tareas.module.js';
 import { N8nModule } from './n8n/n8n.module.js';
 import { AgenteV3Module } from './agente-v3/agente-v3.module.js';
+import { EnVivoModule } from './en-vivo/en-vivo.module.js';
 
 /**
  * Módulo raíz: registra la configuración global (variables de entorno),
@@ -67,6 +68,7 @@ import { AgenteV3Module } from './agente-v3/agente-v3.module.js';
     AtajosModule,
     RutinasModule,
     NotificacionesModule,
+    EnVivoModule,
     SimulacionModule,
     LeadTimeModule,
     TareasModule,

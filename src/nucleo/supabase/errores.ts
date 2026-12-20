@@ -26,6 +26,12 @@ export const faltaColumna = (e: ErrorSupabase | null | undefined): boolean =>
   (SIN_COLUMNA.includes(e!.code ?? '') ||
     /column .* does not exist|could not find the .* column/i.test(e!.message ?? ''));
 
+/** 42883: la función no existe (Postgres); PGRST202: PostgREST no la encuentra */
+export const faltaFuncion = (e: ErrorSupabase | null | undefined): boolean =>
+  Boolean(e) &&
+  (['42883', 'PGRST202'].includes(e!.code ?? '') ||
+    /could not find the function|function .* does not exist/i.test(e!.message ?? ''));
+
 /** Falta la tabla o una columna */
 export const faltaEsquema = (e: ErrorSupabase | null | undefined): boolean => faltaTabla(e) || faltaColumna(e);
 

@@ -1,7 +1,8 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import { SupabaseService } from '../nucleo/supabase/supabase.service.js';
 import { falloSupabase } from '../nucleo/supabase/errores.js';
+import { BusEnVivo } from '../en-vivo/bus-en-vivo.js';
 
 interface Aviso {
   /** 'rutina_detenida', 'rutina_probada'… */
@@ -31,7 +32,11 @@ const CAMPOS = 'id, tipo, titulo, mensaje, rutina_id, ejecucion_id, leida, cread
 export class NotificacionesService {
   private readonly logger = new Logger(NotificacionesService.name);
 
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    // Su campana se entera al momento (Nexo en vivo) en vez de preguntar cada minuto
+    @Optional() private readonly enVivo?: BusEnVivo,
+  ) {}
 
   async avisar(usuarioId: string, aviso: Aviso): Promise<void> {
     const { error } = await this.supabase.admin.from('notificaciones').insert({
@@ -43,6 +48,7 @@ export class NotificacionesService {
       ejecucion_id: aviso.ejecucion_id ?? null,
     });
     if (error) this.logger.error(`No se pudo guardar el aviso "${aviso.tipo}": ${error.message}`);
+    else this.enVivo?.avisarA(usuarioId, 'avisos');
   }
 
   /** Los últimos, los sin leer primero, y cuántos quedan sin leer */

@@ -27,6 +27,12 @@ describe('Arranque', () => {
 
     const { EjecutorRutinasService } = await import('../src/rutinas/ejecutor/ejecutor.service.js');
     expect(modulo.get(EjecutorRutinasService)).toBeDefined();
+
+    // Nexo en vivo encuentra los services de los reportes sin importar sus módulos
+    const { ModuleRef } = await import('@nestjs/core');
+    const { armarFuentes } = await import('../src/en-vivo/fuentes-en-vivo.js');
+    const reportes = armarFuentes(modulo.get(ModuleRef)).map((f) => f.reporte);
+    expect(reportes).toEqual(['g12', 'cds', 'st', 'g12-monitoreo']);
     await modulo.close();
   }, 30000);
 });

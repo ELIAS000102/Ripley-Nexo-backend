@@ -14,12 +14,13 @@ async function bootstrap() {
   // Content-Disposition a la vista: el panel saca de ahí el nombre de los Excel que descarga
   app.enableCors({ exposedHeaders: ['Content-Disposition'] });
 
-  // Las respuestas, comprimidas: el JSON se encoge ~10 veces. Los flujos del
-  // agente (ndjson, con no-transform) van sin comprimir para que lleguen según salen
+  // Las respuestas, comprimidas: el JSON se encoge ~10 veces. Los flujos (el del
+  // agente en ndjson y Nexo en vivo en text/event-stream) van sin comprimir para
+  // que lleguen según salen
   app.use(
     compression({
       filter: (req, res) =>
-        !String(res.getHeader('Content-Type') ?? '').includes('ndjson') && compression.filter(req, res),
+        !/ndjson|event-stream/.test(String(res.getHeader('Content-Type') ?? '')) && compression.filter(req, res),
     }),
   );
 

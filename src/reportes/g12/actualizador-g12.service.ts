@@ -256,6 +256,12 @@ export class ActualizadorG12Service {
     return { ...compartido, oracle: { ...compartido.oracle, miExcel } };
   }
 
+  /** Lo mismo para todos, leído ahora (sin la caché de 1 s): lo empuja «en vivo» a los paneles */
+  compartidoAhora(pais: string) {
+    this.invalidarEstado(pais);
+    return this.estadoCompartido(pais);
+  }
+
   private estadoCompartido(pais: string) {
     const guardado = this.estadosCompartidos.get(pais);
     if (guardado && guardado.hasta > Date.now()) return guardado.promesa;

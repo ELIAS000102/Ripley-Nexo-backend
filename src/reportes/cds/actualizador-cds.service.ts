@@ -29,7 +29,7 @@ export interface EstadoCds {
 }
 
 /** Lo del país, igual para todos: se guarda un momento */
-type EstadoPais = Omit<EstadoCds, 'otroReporte'> & { otros: OtroReporteEnCurso[] };
+export type EstadoPais = Omit<EstadoCds, 'otroReporte'> & { otros: OtroReporteEnCurso[] };
 
 /**
  * Las actualizaciones del Reporte de CDs, como las del ST y el G12: **en el
@@ -107,6 +107,12 @@ export class ActualizadorCdsService {
   async estado(pais: string, usuarioId: string): Promise<EstadoCds> {
     const { otros, ...resto } = await this.estadoDelPais(pais);
     return { ...resto, otroReporte: delUsuario(otros, usuarioId) };
+  }
+
+  /** El del país leído ahora (sin la caché de 1 s), con quién actualiza otro reporte: lo empuja «en vivo» */
+  delPaisAhora(pais: string): Promise<EstadoPais> {
+    this.estados.delete(pais);
+    return this.estadoDelPais(pais);
   }
 
   private estadoDelPais(pais: string): Promise<EstadoPais> {
