@@ -72,11 +72,12 @@ export default () => {
         // Tipos de servicio por OPL
         listTypeServices: ruta(process.env.RIPLEY_EP_LIST_TYPE_SERVICES),
         saveOplService: ruta(process.env.RIPLEY_EP_SAVE_OPL_SERVICE),
-        // Rutas de despacho: tamaños de bulto y distritos de cada zona. Con
+        // Rutas de despacho: tamaños de bulto, distritos de cada zona y guardar. Con
         // valor por defecto porque son las rutas de siempre de Ripley y, sin
         // él, el apartado no funcionaría hasta añadir las variables
         sizes: ruta(process.env.RIPLEY_EP_SIZES || '/sizes'),
         mainroutesZone: ruta(process.env.RIPLEY_EP_MAINROUTES_ZONE || '/mainroutes/mainZone'),
+        mainroutesSave: ruta(process.env.RIPLEY_EP_MAINROUTES_SAVE || '/mainroutes/routes'),
         // Transferencia entre sucursales
         officeRelationship: ruta(process.env.RIPLEY_EP_OFFICE_RELATIONSHIP),
         // Agendas de transferencia: cuánto puede transferir al día un origen a

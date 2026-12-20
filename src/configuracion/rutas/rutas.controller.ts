@@ -1,10 +1,11 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Body, Controller, Get, Put, Query } from '@nestjs/common';
+import { Auditar } from '../../auditoria/decorators/auditar.decorator.js';
 import { BuscarDto, PaisDto } from '../../nucleo/dto/pais.dto.js';
 import { ListarZonasDto } from '../tipo-servicio/opl/dto/buscar-opl.dto.js';
-import { ListarRutasDto } from './dto/rutas.dto.js';
+import { GuardarRutasDto, ListarRutasDto } from './dto/rutas.dto.js';
 import { RutasService } from './rutas.service.js';
 
-/** Rutas de despacho de un OPL: catálogos → OPL → zona(s) → distritos. Solo lectura. */
+/** Rutas de despacho de un OPL: catálogos → OPL → zona(s) → distritos, y guardar los de una zona. */
 @Controller('configuracion/rutas')
 export class RutasController {
   constructor(private readonly rutas: RutasService) {}
@@ -31,5 +32,12 @@ export class RutasController {
   @Get()
   async listar(@Query() query: ListarRutasDto) {
     return this.rutas.listarRutas(query.zonas, query.pais);
+  }
+
+  /** PUT .../ — los cambios de una zona; devuelve la zona releída */
+  @Auditar('rutas.guardar')
+  @Put()
+  async guardar(@Body() body: GuardarRutasDto) {
+    return this.rutas.guardarRutas(body);
   }
 }

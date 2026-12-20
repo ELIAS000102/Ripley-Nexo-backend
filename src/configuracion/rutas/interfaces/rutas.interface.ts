@@ -3,6 +3,7 @@ export interface SizeRow {
   id: string;
   name: string;
   code: string;
+  country?: string;
   cargoDefaultCode?: string;
   cubicCapacityFrom?: number;
   cubicCapacityTo?: number;
@@ -43,4 +44,32 @@ export interface RutaDistrito {
   volumenMin: { id: string; nombre: string; code: string } | null;
   volumenMax: { id: string; nombre: string; code: string } | null;
   activa: boolean;
+}
+
+/** Un tamaño dentro del PUT: el del catálogo entero, con `label` en vez de `name` */
+export interface TamanoParaGuardar {
+  id: string;
+  label: string;
+  code: string;
+  country?: string;
+  cubicCapacityFrom?: number;
+  cubicCapacityTo?: number;
+  higherEquivalenceFactor?: number;
+  isDisabledEdit?: boolean;
+  order?: number;
+  quantityFactor?: number;
+}
+
+/** Una fila de `allRoutes` en PUT /mainroutes/routes */
+export interface RutaParaGuardar {
+  /** La posición en la lista (0, 1, 2…) */
+  id: number;
+  mainRoute: { id: string };
+  communeOrDistrict: { id: string; label: string };
+  frecuency: number[];
+  isActive: boolean;
+  lastMile: number;
+  lastMileFormat: { id: number; label: string } | null;
+  volumeMax: TamanoParaGuardar | null;
+  volumeMin: TamanoParaGuardar | null;
 }

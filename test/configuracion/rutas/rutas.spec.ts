@@ -2,11 +2,12 @@ import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { describe, expect, it, vi } from 'vitest';
+import type { ContextoPeticion } from '../../../src/nucleo/contexto/contexto-peticion.service.js';
 import type { CacheCatalogosService } from '../../../src/ripley/cache-catalogos.service.js';
 import type { CatalogosRipleyService } from '../../../src/ripley/catalogos.service.js';
 import type { RipleyHttpService } from '../../../src/ripley/ripley-http.service.js';
-import { ListarRutasDto } from '../../../src/configuracion/rutas/dto/rutas.dto.js';
-import { aRuta, ordenarTamanos, RutasService } from '../../../src/configuracion/rutas/rutas.service.js';
+import { GuardarRutasDto, ListarRutasDto } from '../../../src/configuracion/rutas/dto/rutas.dto.js';
+import { aRuta, aRutaParaGuardar, ordenarTamanos, RutasService } from '../../../src/configuracion/rutas/rutas.service.js';
 
 /** Rutas de despacho: lo que se le pide a Ripley y la forma en que vuelve */
 
@@ -22,9 +23,11 @@ const fila = (distrito: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-function armar(respuestas: Record<string, unknown>) {
+function armar(respuestas: Record<string, unknown>, respuestaPut: unknown = { success: true }) {
   const get = vi.fn(async (path: string) => respuestas[path]);
-  const ripley = { get, endpoint: (n: string) => `/${n}` } as unknown as RipleyHttpService;
+  const put = vi.fn(async () => respuestaPut);
+  const ripley = { get, put, endpoint: (n: string) => `/${n}` } as unknown as RipleyHttpService;
+  const registrarCambio = vi.fn();
   const oficinasConTotal = vi.fn().mockResolvedValue({
     total: 1,
     filas: [{ id: 'o1', code: '1130', name: 'DD_EX - Miraflores', isActive: true }],
@@ -34,8 +37,9 @@ function armar(respuestas: Record<string, unknown>) {
     ripley,
     { oficinasConTotal } as unknown as CatalogosRipleyService,
     cache as unknown as CacheCatalogosService,
+    { registrarCambio } as unknown as ContextoPeticion,
   );
-  return { servicio, get, oficinasConTotal };
+  return { servicio, get, put, oficinasConTotal, registrarCambio };
 }
 
 describe('RutasService', () => {
@@ -82,7 +86,8 @@ describe('RutasService', () => {
       '/catalogs': { parameters: [{ id: 1, label: 'dia' }, { id: 2, label: 'hora' }] },
     });
     const r = await servicio.listarCatalogos('PE');
-    expect(r.tamanos.map((t) => t.code)).toEqual(['5', '40', '2']);
+    // Free Shipping (sin orden) va primero: es el más chico
+    expect(r.tamanos.map((t) => t.code)).toEqual(['2', '5', '40']);
     expect(r.formatos).toEqual([{ id: 1, nombre: 'dia' }, { id: 2, nombre: 'hora' }]);
     expect(get).toHaveBeenCalledWith('/sizes', 'PE', { isStandardSize: true });
     expect(get).toHaveBeenCalledWith('/catalogs', 'PE', { q: 'last_mile_format', takeFirst: 1 });
@@ -110,8 +115,8 @@ describe('aRuta', () => {
     expect(r).toMatchObject({ formato: null, ultimaMilla: 0, frecuencia: [], volumenMin: null, activa: false });
   });
 
-  it('ordenarTamanos deja al final lo que no tiene orden', () => {
-    expect(ordenarTamanos([{ id: 'a', name: 'A', code: '1' }, { id: 'b', name: 'B', code: '2', order: 3 }]).map((t) => t.id)).toEqual(['b', 'a']);
+  it('ordenarTamanos pone primero lo que no tiene orden (Free Shipping)', () => {
+    expect(ordenarTamanos([{ id: 'b', name: 'B', code: '2', order: 3 }, { id: 'a', name: 'A', code: '1' }]).map((t) => t.id)).toEqual(['a', 'b']);
   });
 });
 
@@ -127,5 +132,112 @@ describe('ListarRutasDto', () => {
   it('exige al menos una y como mucho 20', async () => {
     expect(await errores({ zonas: '' })).toEqual(['zonas']);
     expect(await errores({ zonas: Array.from({ length: 21 }, (_, i) => `z${i}`) })).toEqual(['zonas']);
+  });
+});
+
+const TAMANOS = {
+  count: 4,
+  rows: [
+    { id: 'fs', name: 'Free Shipping', code: '2', country: 'PE1', cubicCapacityFrom: -1, cubicCapacityTo: 0, quantityFactor: 1 },
+    { id: 's5', name: 'Super Pequeño', code: '5', country: 'PE1', cubicCapacityFrom: 0, cubicCapacityTo: 1, order: 1, quantityFactor: 8, higherEquivalenceFactor: 2 },
+    { id: 's25', name: 'Chico', code: '25', country: 'PE1', cubicCapacityFrom: 2.5, cubicCapacityTo: 3, order: 4, quantityFactor: 5, higherEquivalenceFactor: 2 },
+    { id: 's50', name: 'Muy grande', code: '50', country: 'PE1', cubicCapacityFrom: 2, cubicCapacityTo: -1, order: 8, quantityFactor: 1, higherEquivalenceFactor: 1 },
+  ],
+};
+
+describe('Guardar las rutas de una zona', () => {
+  const zona = () => ({
+    '/mainroutesZone/Z1': [fila('Barranco'), { ...fila('Breña'), mainRoute: { id: 'R2' } }, fila('Miraflores', { isActive: true })],
+    '/sizes': TAMANOS,
+  });
+
+  it('manda la zona entera, con el cambio aplicado solo a su distrito', async () => {
+    const { servicio, put } = armar(zona());
+    const r = await servicio.guardarRutas({
+      pais: 'PE',
+      mainZone: 'Z1',
+      cambios: [{ distrito: 'd-Barranco', frecuencia: [6, 1, 2, 4, 5], volumenMin: 'fs', activa: true }],
+    } as GuardarRutasDto);
+
+    expect(put).toHaveBeenCalledTimes(1);
+    const [path, pais, payload] = put.mock.calls[0] as unknown as [string, string, { mainZone: string; allRoutes: Array<Record<string, any>> }];
+    expect(path).toBe('/mainroutesSave');
+    expect(pais).toBe('PE');
+    expect(payload.mainZone).toBe('Z1');
+    expect(payload.allRoutes.map((x) => x.id)).toEqual([0, 1, 2]);
+    expect(payload.allRoutes.map((x) => x.mainRoute.id)).toEqual(['R1', 'R2', 'R1']);
+
+    const barranco = payload.allRoutes[0];
+    expect(barranco).toMatchObject({ communeOrDistrict: { id: 'd-Barranco', label: 'Barranco' }, frecuency: [1, 2, 4, 5, 6], isActive: true, lastMile: 0, lastMileFormat: { id: 1, label: 'Días' } });
+    // El tamaño va entero, como en la pantalla de Ripley
+    expect(barranco.volumeMin).toEqual({ id: 'fs', label: 'Free Shipping', code: '2', country: 'PE1', cubicCapacityFrom: -1, cubicCapacityTo: 0, isDisabledEdit: true, quantityFactor: 1 });
+    expect(barranco.volumeMax).toEqual({ id: 's25', label: 'Chico', code: '25', country: 'PE1', cubicCapacityFrom: 2.5, cubicCapacityTo: 3, higherEquivalenceFactor: 2, isDisabledEdit: true, order: 4, quantityFactor: 5 });
+
+    // Los demás, como estaban
+    expect(payload.allRoutes[1]).toMatchObject({ communeOrDistrict: { label: 'Breña' }, isActive: false, frecuency: [1, 2, 3, 4, 5, 6] });
+    expect(payload.allRoutes[2]).toMatchObject({ communeOrDistrict: { label: 'Miraflores' }, isActive: true });
+
+    // Devuelve la zona releída
+    expect(r.guardados).toBe(1);
+    expect(r.total).toBe(3);
+  });
+
+  it('cambia la última milla y su unidad', async () => {
+    const { servicio, put } = armar(zona());
+    await servicio.guardarRutas({ mainZone: 'Z1', cambios: [{ distrito: 'd-Miraflores', ultimaMilla: 4, formato: 2 }] } as GuardarRutasDto);
+    const payload = (put.mock.calls[0] as unknown as [string, string, { allRoutes: Array<Record<string, any>> }])[2];
+    expect(payload.allRoutes[2]).toMatchObject({ lastMile: 4, lastMileFormat: { id: 2, label: 'Horas' } });
+  });
+
+  it('registra el antes y el después solo de lo que cambió', async () => {
+    const { servicio, registrarCambio } = armar(zona());
+    await servicio.guardarRutas({ mainZone: 'Z1', cambios: [{ distrito: 'd-Breña', activa: true }] } as GuardarRutasDto);
+    const [antes, despues] = registrarCambio.mock.calls[0] as [{ rutas: Array<{ activa: boolean }> }, { rutas: Array<{ activa: boolean }> }];
+    expect(antes.rutas).toHaveLength(1);
+    expect(antes.rutas[0].activa).toBe(false);
+    expect(despues.rutas[0].activa).toBe(true);
+  });
+
+  it('rechaza un distrito que no está en la zona, sin escribir', async () => {
+    const { servicio, put } = armar(zona());
+    await expect(servicio.guardarRutas({ mainZone: 'Z1', cambios: [{ distrito: 'd-Lince', activa: true }] } as GuardarRutasDto)).rejects.toThrow(/no está en la zona/);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('rechaza un mínimo mayor que el máximo, sin escribir', async () => {
+    const { servicio, put } = armar(zona());
+    await expect(servicio.guardarRutas({ mainZone: 'Z1', cambios: [{ distrito: 'd-Barranco', volumenMin: 's50' }] } as GuardarRutasDto)).rejects.toThrow(/mayor que el máximo/);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('rechaza un tamaño que no existe', async () => {
+    const { servicio } = armar(zona());
+    await expect(servicio.guardarRutas({ mainZone: 'Z1', cambios: [{ distrito: 'd-Barranco', volumenMax: 'nada' }] } as GuardarRutasDto)).rejects.toThrow(/no existe/);
+  });
+
+  it('si Ripley dice success: false, falla', async () => {
+    const { servicio } = armar(zona(), { success: false });
+    await expect(servicio.guardarRutas({ mainZone: 'Z1', cambios: [{ distrito: 'd-Barranco', activa: true }] } as GuardarRutasDto)).rejects.toThrow(/no aceptó/);
+  });
+
+  it('aRutaParaGuardar deja el tamaño como viene si no está en el catálogo', () => {
+    const x = aRutaParaGuardar(fila('X') as never, 5, new Map());
+    expect(x.id).toBe(5);
+    expect(x.volumeMin).toEqual({ id: 's5', label: 'Super Pequeño', code: '5' });
+  });
+});
+
+describe('GuardarRutasDto', () => {
+  const errores = async (cuerpo: object) => (await validate(plainToInstance(GuardarRutasDto, cuerpo))).map((e) => e.property);
+
+  it('acepta un cambio parcial', async () => {
+    expect(await errores({ mainZone: 'Z1', cambios: [{ distrito: 'd1', activa: false }] })).toEqual([]);
+  });
+
+  it('rechaza días fuera de 1 a 7, formato raro y la lista vacía', async () => {
+    expect(await errores({ mainZone: 'Z1', cambios: [{ distrito: 'd1', frecuencia: [0, 8] }] })).toEqual(['cambios']);
+    expect(await errores({ mainZone: 'Z1', cambios: [{ distrito: 'd1', formato: 3 }] })).toEqual(['cambios']);
+    expect(await errores({ mainZone: 'Z1', cambios: [] })).toEqual(['cambios']);
+    expect(await errores({ cambios: [{ distrito: 'd1' }] })).toEqual(['mainZone']);
   });
 });
