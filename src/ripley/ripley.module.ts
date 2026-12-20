@@ -7,7 +7,7 @@ import { RipleyHttpService } from './ripley-http.service.js';
 @Module({
   imports: [HttpModule],
   providers: [RipleyHttpService, CatalogosRipleyService, CacheCatalogosService],
-  exports: [RipleyHttpService, CatalogosRipleyService],
+  exports: [RipleyHttpService, CatalogosRipleyService, CacheCatalogosService],
 })
 /**
  * Módulo compartido: expone a cualquier feature que hable con la API corporativa

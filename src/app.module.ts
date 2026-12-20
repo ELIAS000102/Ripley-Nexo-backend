@@ -25,6 +25,7 @@ import { G12Module } from './reportes/g12/g12.module.js';
 import { OplMasivoModule } from './configuracion/tipo-servicio/opl-masivo/opl-masivo.module.js';
 import { OplModule } from './configuracion/tipo-servicio/opl/opl.module.js';
 import { TransfModule } from './configuracion/transf-suc/transf.module.js';
+import { RutasModule } from './configuracion/rutas/rutas.module.js';
 import { AtajosModule } from './configuracion/atajos/atajos.module.js';
 import { RutinasModule } from './rutinas/rutinas.module.js';
 import { NotificacionesModule } from './notificaciones/notificaciones.module.js';
@@ -62,6 +63,7 @@ import { AgenteV3Module } from './agente-v3/agente-v3.module.js';
     OplMasivoModule,
     OplModule,
     TransfModule,
+    RutasModule,
     AtajosModule,
     RutinasModule,
     NotificacionesModule,
