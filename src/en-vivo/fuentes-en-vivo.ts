@@ -4,8 +4,12 @@ import { MonitoreoG12Service } from '../reportes/g12/monitoreo-g12.service.js';
 import { ActualizadorCdsService, type EstadoPais as EstadoPaisCds } from '../reportes/cds/actualizador-cds.service.js';
 import { ActualizadorStService } from '../reportes/st/actualizador-st.service.js';
 import { delUsuario } from '../reportes/comun/turno-pais.js';
+import {
+  ActualizadorMapaRutasService,
+  type EstadoPaisMapa,
+} from '../mapa-rutas/actualizador-mapa-rutas.service.js';
 
-export type ReporteEnVivo = 'g12' | 'cds' | 'st' | 'g12-monitoreo';
+export type ReporteEnVivo = 'g12' | 'cds' | 'st' | 'g12-monitoreo' | 'mapa-rutas';
 
 /**
  * Algo que los paneles muestran a todos por igual y que el canal empuja cuando
@@ -67,7 +71,13 @@ export function armarFuentes(modulos: ModuleRef): FuenteEnVivo[] {
       reporte: 'cds',
       paises: PAISES,
       // Las de los otros reportes dicen si alguien actualiza otro reporte del país
-      tablas: ['cds_actualizaciones', 'cds_reportes', 'g12_actualizaciones', 'st_actualizaciones'],
+      tablas: [
+        'cds_actualizaciones',
+        'cds_reportes',
+        'g12_actualizaciones',
+        'st_actualizaciones',
+        'mapa_rutas_actualizaciones',
+      ],
       leer: (pais) => cds.delPaisAhora(pais),
       enCurso: conEnCurso,
       paraUsuario: (dato, usuarioId) => {
@@ -85,6 +95,28 @@ export function armarFuentes(modulos: ModuleRef): FuenteEnVivo[] {
       tablas: ['st_actualizaciones', 'st_reportes'],
       leer: (pais) => st.estadoAhora(pais),
       enCurso: conEnCurso,
+    });
+  }
+
+  const rutas = buscar(ActualizadorMapaRutasService);
+  if (rutas) {
+    fuentes.push({
+      reporte: 'mapa-rutas',
+      paises: PAISES,
+      // Las de los reportes dicen si quien mira actualiza uno del país (no puede actualizar las rutas a la vez)
+      tablas: [
+        'mapa_rutas_actualizaciones',
+        'mapa_rutas_fotos',
+        'g12_actualizaciones',
+        'st_actualizaciones',
+        'cds_actualizaciones',
+      ],
+      leer: (pais) => rutas.delPaisAhora(pais),
+      enCurso: conEnCurso,
+      paraUsuario: (dato, usuarioId) => {
+        const { otros, ...resto } = dato as EstadoPaisMapa;
+        return { ...resto, otroReporte: delUsuario(otros, usuarioId) };
+      },
     });
   }
 

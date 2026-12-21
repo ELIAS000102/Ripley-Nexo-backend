@@ -16,7 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
  * cada reporte sigue valiendo.
  */
 
-export type ReporteConTurno = 'g12' | 'st' | 'cds';
+export type ReporteConTurno = 'g12' | 'st' | 'cds' | 'rutas';
 
 /** Lo que otro reporte tiene en curso en el país */
 export interface OtroReporteEnCurso {
@@ -34,6 +34,7 @@ const TABLAS: Record<ReporteConTurno, { tabla: string; nombre: string }> = {
   g12: { tabla: 'g12_actualizaciones', nombre: 'el G12' },
   st: { tabla: 'st_actualizaciones', nombre: 'el Reporte ST' },
   cds: { tabla: 'cds_actualizaciones', nombre: 'el Reporte de CDs' },
+  rutas: { tabla: 'mapa_rutas_actualizaciones', nombre: 'las rutas del mapa' },
 };
 
 /** Sin señal de vida en este tiempo, la de otro reporte quedó abandonada: no frena (su servicio la cierra) */

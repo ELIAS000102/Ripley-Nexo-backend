@@ -104,7 +104,7 @@ export class DiagnosticoMapaRutasService {
       if (d) departamentos.set(d.region, (departamentos.get(d.region) ?? 0) + 1);
     }
 
-    const servicios = await this.servicios(oficina.id, pais, metodos);
+    const servicios = await this.servicios([oficina.id], pais, metodos);
     const enZonas = new Set(rutas.map((r) => r.mainRoute).filter(Boolean));
     const enEstado = new Set(servicios.filas.map((f) => f.id));
     const coinciden = [...enZonas].filter((id) => enEstado.has(id));
@@ -152,11 +152,13 @@ export class DiagnosticoMapaRutasService {
   }
 
   /**
-   * Las rutas del OPL según la activación masiva: una consulta por método y
+   * Las rutas de unos OPL según la activación masiva: una consulta por método y
    * servicio, con todos los orígenes de stock. Ripley devuelve las de todos los
    * OPL; se quedan las suyas. Una combinación que falla se anota y se sigue.
+   * También lo usa la actualización del mapa, para el servicio de cada ruta.
    */
-  private async servicios(courier: string, pais: string, metodos: string[]) {
+  async servicios(couriers: string[], pais: string, metodos: string[]) {
+    const suyos = new Set(couriers);
     const [todos, origenes] = await Promise.all([
       this.masivo.listarMetodosEntrega(pais),
       this.masivo.listarOrigenes(pais),
@@ -172,7 +174,7 @@ export class DiagnosticoMapaRutasService {
           serviceCode: c.servicio,
           origenes: origenes.map((o) => o.code),
         });
-        const suyas = filas.filter((f) => f.courier === courier);
+        const suyas = filas.filter((f) => suyos.has(f.courier));
         return { ...c, filas: suyas, total: filas.length, error: null as string | null };
       } catch (e) {
         return { ...c, filas: [] as AgendaState[], total: 0, error: e instanceof Error ? e.message : String(e) };

@@ -6,7 +6,7 @@ import { faltaEsquema, falloSupabase } from '../../nucleo/supabase/errores.js';
 const TABLA = 'reportes';
 
 /** Los reportes que guardan su configuración aquí */
-type TipoReporte = 'st' | 'cd' | 'g12' | 'g12_leadtime';
+type TipoReporte = 'st' | 'cd' | 'g12' | 'g12_leadtime' | 'mapa_rutas';
 
 /** Una fila de la tabla: la configuración de un reporte en un país */
 interface ConfiguracionGuardada<T> {

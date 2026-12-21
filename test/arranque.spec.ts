@@ -32,7 +32,7 @@ describe('Arranque', () => {
     const { ModuleRef } = await import('@nestjs/core');
     const { armarFuentes } = await import('../src/en-vivo/fuentes-en-vivo.js');
     const reportes = armarFuentes(modulo.get(ModuleRef)).map((f) => f.reporte);
-    expect(reportes).toEqual(['g12', 'cds', 'st', 'g12-monitoreo']);
+    expect(reportes).toEqual(['g12', 'cds', 'st', 'mapa-rutas', 'g12-monitoreo']);
     await modulo.close();
   }, 30000);
 });
