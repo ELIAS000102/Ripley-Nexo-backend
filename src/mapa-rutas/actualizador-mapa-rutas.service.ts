@@ -74,13 +74,23 @@ export class ActualizadorMapaRutasService {
     private readonly supabase: SupabaseService,
   ) {}
 
-  /** Toma el turno del país y actualiza en segundo plano: todo, o un OPL de la configuración */
+  /**
+   * Toma el turno del país y actualiza en segundo plano: todos los OPL de la
+   * configuración, o uno solo. Uno solo puede ser cualquier OPL de Ripley (el que
+   * se busca en «Rutas por OPL»): se lee con todas sus zonas.
+   */
   async lanzar(usuario: UsuarioAutenticado, pais: string, opl?: string): Promise<ActualizacionMapa> {
     const configurados = await this.configuracion.opls(pais);
-    if (!configurados.length)
-      throw new BadRequestException(`No hay OPL configurados en el mapa de ${pais}: agrégalos en «Configurar».`);
-    const objetivo = opl ? configurados.filter((o) => o.code === opl.trim()) : configurados;
-    if (!objetivo.length) throw new BadRequestException(`El OPL ${opl} no está en la configuración del mapa de ${pais}.`);
+    const code = opl?.trim();
+    let objetivo: OplMapa[];
+    if (code) {
+      const configurado = configurados.find((o) => o.code === code);
+      objetivo = [configurado ?? (await this.buscado(pais, code))];
+    } else {
+      if (!configurados.length)
+        throw new BadRequestException(`No hay OPL configurados en el mapa de ${pais}: agrégalos en «Configuración».`);
+      objetivo = configurados;
+    }
 
     const pasos: PasoMapa[] = objetivo.map((o) => ({
       clave: o.code,
@@ -95,6 +105,15 @@ export class ActualizadorMapaRutasService {
     this.enMarcha.set(a.id, marcha);
     marcha.corrida = this.correr(a, usuario, objetivo, pasos);
     return a;
+  }
+
+  /** Un OPL que no está en la configuración, con sus zonas de Ripley */
+  private async buscado(pais: string, code: string): Promise<OplMapa> {
+    try {
+      return await this.configuracion.refrescarZonas(pais, { code, nombre: code, id: null, zonas: [], elegidas: null, color: null });
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
   }
 
   /** La corrida de una actualización de este proceso, para esperarla (las pruebas) */
@@ -281,16 +300,26 @@ export class ActualizadorMapaRutasService {
   ): Promise<FotoMapaRutas> {
     const ahora = new Date().toISOString();
     const leidoDe = new Map(leidos.map((l) => [l.opl.code, l]));
+    const enConfig = new Set(configurados.map((o) => o.code));
     const opls: OplFoto[] = [];
     const rutas: RutaFoto[] = [];
 
-    for (const o of configurados) {
+    // Los configurados, el buscado que se leyó ahora y, si solo se leyó uno, los buscados de antes.
+    // Actualizar todo deja solo los configurados.
+    const deFoto = (p: OplFoto): OplMapa => ({ code: p.code, nombre: p.nombre, id: null, zonas: p.zonas, elegidas: null, color: null });
+    const buscados = [
+      ...leidos.filter((l) => !enConfig.has(l.opl.code)).map((l) => l.opl),
+      ...(a.parametros?.opl ? (previa?.opls ?? []).filter((p) => !enConfig.has(p.code) && !leidoDe.has(p.code)).map(deFoto) : []),
+    ];
+
+    for (const o of [...configurados, ...buscados]) {
       const l = leidoDe.get(o.code);
       const antes = previa?.opls.find((p) => p.code === o.code) ?? null;
       const rutasAntes = (previa?.rutas ?? []).filter((r) => r.opl === o.code);
+      const buscado = !enConfig.has(o.code);
       if (!l) {
         // No se leyó esta vez (se actualizó otro OPL): queda como estaba
-        opls.push(antes ? { ...antes, nombre: o.nombre, color: o.color } : sinLeer(o));
+        opls.push(antes ? { ...antes, nombre: o.nombre, color: o.color, buscado } : sinLeer(o));
         rutas.push(...rutasAntes.filter((r) => !o.elegidas || o.elegidas.includes(r.mainZone)));
         continue;
       }
@@ -302,6 +331,7 @@ export class ActualizadorMapaRutasService {
         zonas: l.zonas,
         leidoEn: l.rutas.length || !l.fallidas.length ? ahora : (antes?.leidoEn ?? null),
         error: l.error,
+        buscado,
       });
       rutas.push(...l.rutas, ...rutasAntes.filter((r) => l.fallidas.includes(r.mainZone)));
     }
@@ -350,6 +380,7 @@ const sinLeer = (o: OplMapa): OplFoto => ({
   zonas: o.elegidas ? o.zonas.filter((z) => o.elegidas!.includes(z.mainZone)) : o.zonas,
   leidoEn: null,
   error: null,
+  buscado: false,
 });
 
 /** Una fila de rutas de despacho, como queda en la foto */

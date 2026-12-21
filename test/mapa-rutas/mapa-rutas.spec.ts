@@ -204,7 +204,11 @@ function montarActualizador(o: {
   };
   const configuracion = {
     opls: vi.fn(async () => o.configurados),
-    refrescarZonas: vi.fn(async (_p: string, x: OplMapa) => x),
+    // Un OPL sin zonas es uno buscado: Ripley le da las suyas (el 7777 no existe)
+    refrescarZonas: vi.fn(async (_p: string, x: OplMapa) => {
+      if (x.code === '7777') throw new Error('No hay un OPL con código 7777 en Ripley PE.');
+      return x.zonas.length ? x : { ...x, id: `id-${x.code}`, nombre: `OPL ${x.code}`, zonas: [{ mainZone: 'Z9', nombre: 'Zona Z9' }] };
+    }),
   };
   const listarRutas = vi.fn(async (zonas: string[]) => {
     const r = o.rutasPorZona[zonas[0]] ?? [];
@@ -304,7 +308,7 @@ describe('Actualizar las rutas del mapa (solo a mano)', () => {
       generado: '2026-12-19T00:00:00Z',
       usuarioEmail: null,
       actualizacionId: null,
-      opls: [{ code: '2040', nombre: 'OPL 2040', color: null, zonas: [], leidoEn: '2026-12-19T00:00:00Z', error: null }],
+      opls: [{ code: '2040', nombre: 'OPL 2040', color: null, zonas: [], leidoEn: '2026-12-19T00:00:00Z', error: null, buscado: false }],
       lugares: Object.fromEntries(GEO.map((g) => [g.id, { ...g, identifier: '' }])),
       rutas: [{ ...ruta('Z3', 'R3', 'd2'), opl: '2040', distrito: 'd2' } as never],
       avisos: [],
@@ -361,13 +365,38 @@ describe('Actualizar las rutas del mapa (solo a mano)', () => {
     expect(m.foto()!.avisos).toEqual(['1 distrito de las rutas no está en el árbol de regiones de Ripley.']);
   });
 
-  it('sin OPL configurados, o con uno que no está, no empieza', async () => {
+  it('sin OPL configurados no actualiza todo, y un OPL que Ripley no conoce no empieza', async () => {
     await expect(montarActualizador({ configurados: [], rutasPorZona: {} }).s.lanzar(ANA, 'PE')).rejects.toThrow(
       'No hay OPL configurados',
     );
     await expect(
       montarActualizador({ configurados: [opl('1130', [])], rutasPorZona: {} }).s.lanzar(ANA, 'PE', '7777'),
-    ).rejects.toThrow('no está en la configuración');
+    ).rejects.toThrow('No hay un OPL con código 7777');
+  });
+
+  it('un OPL buscado fuera de la configuración se lee entero y queda en la foto hasta actualizar todo', async () => {
+    const m = montarActualizador({
+      configurados: [opl('1130', ['Z1'])],
+      rutasPorZona: { Z1: [ruta('Z1', 'R1', 'd1')], Z9: [ruta('Z9', 'R9', 'd2')] },
+      geografia: GEO,
+    });
+    await m.lanzar();
+    const a = await m.lanzar('5555');
+    expect(a.estado).toBe('terminada');
+    let f = m.foto()!;
+    expect(f.opls.map((o) => [o.code, o.nombre, o.buscado])).toEqual([
+      ['1130', 'OPL 1130', false],
+      ['5555', 'OPL 5555', true],
+    ]);
+    expect(f.rutas.map((r) => `${r.opl}:${r.mainRoute}`)).toEqual(['1130:R1', '5555:R9']);
+
+    // Leer otra vez un configurado no lo quita; actualizar todo, sí
+    await m.lanzar('1130');
+    expect(m.foto()!.opls.map((o) => o.code)).toEqual(['1130', '5555']);
+    await m.lanzar();
+    f = m.foto()!;
+    expect(f.opls.map((o) => o.code)).toEqual(['1130']);
+    expect(f.rutas.map((r) => r.opl)).toEqual(['1130']);
   });
 
   it('el estado dice si hay una en curso y la versión de la foto', async () => {

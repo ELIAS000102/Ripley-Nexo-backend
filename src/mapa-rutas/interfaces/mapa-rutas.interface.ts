@@ -64,6 +64,8 @@ export interface OplFoto {
   zonas: ZonaMapa[];
   leidoEn: string | null;
   error: string | null;
+  /** Leído al buscarlo en «Rutas por OPL», sin estar en la configuración: la próxima actualización de todo lo quita */
+  buscado: boolean;
 }
 
 /** La foto de las rutas de un país: lo que ven las dos vistas del mapa */
