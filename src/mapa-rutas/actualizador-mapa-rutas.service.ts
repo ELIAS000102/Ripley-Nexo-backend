@@ -39,7 +39,7 @@ export interface EstadoMapaRutas {
 export type EstadoPaisMapa = Omit<EstadoMapaRutas, 'otroReporte'> & { otros: OtroReporteEnCurso[] };
 
 /** Lo leído de un OPL en una actualización */
-interface Leido {
+export interface Leido {
   opl: OplMapa;
   zonas: ZonaMapa[];
   rutas: RutaFoto[];
@@ -75,22 +75,36 @@ export class ActualizadorMapaRutasService {
   ) {}
 
   /**
-   * Toma el turno del país y actualiza en segundo plano: todos los OPL de la
-   * configuración, o uno solo. Uno solo puede ser cualquier OPL de Ripley (el que
-   * se busca en «Rutas por OPL»): se lee con todas sus zonas.
+   * Toma el turno del país y actualiza en segundo plano las rutas guardadas: todos
+   * los OPL de la configuración, los de unos grupos o uno solo. Lo que no se lee
+   * queda como estaba en la foto. Un OPL que no está en la configuración no se lee
+   * aquí: eso es la lectura de cada persona (`ConsultaMapaRutasService`).
    */
-  async lanzar(usuario: UsuarioAutenticado, pais: string, opl?: string): Promise<ActualizacionMapa> {
-    const configurados = await this.configuracion.opls(pais);
-    const code = opl?.trim();
+  async lanzar(
+    usuario: UsuarioAutenticado,
+    pais: string,
+    que: { opl?: string; grupos?: string[] } = {},
+  ): Promise<ActualizacionMapa> {
+    const { grupos: todos, opls: configurados } = await this.configuracion.leer(pais);
+    if (!configurados.length)
+      throw new BadRequestException(`No hay OPL configurados en el mapa de ${pais}: agrégalos en «Configuración».`);
+    const code = que.opl?.trim();
     let objetivo: OplMapa[];
+    let grupos: { id: string; nombre: string }[] | null = null;
     if (code) {
       const configurado = configurados.find((o) => o.code === code);
-      objetivo = [configurado ?? (await this.buscado(pais, code))];
-    } else {
-      if (!configurados.length)
-        throw new BadRequestException(`No hay OPL configurados en el mapa de ${pais}: agrégalos en «Configuración».`);
-      objetivo = configurados;
-    }
+      if (!configurado)
+        throw new BadRequestException(`El OPL ${code} no está en la configuración del mapa: búscalo en «Rutas por OPL».`);
+      objetivo = [configurado];
+    } else if (que.grupos?.length) {
+      const elegidos = todos.filter((g) => que.grupos!.includes(g.id));
+      if (elegidos.length < new Set(que.grupos).size)
+        throw new BadRequestException('Algún grupo ya no está en la configuración: vuelve a abrir la pestaña.');
+      objetivo = configurados.filter((o) => elegidos.some((g) => g.id === o.grupo));
+      if (!objetivo.length) throw new BadRequestException('Esos grupos no tienen OPL todavía.');
+      // Todos los grupos es lo mismo que todo el país
+      if (elegidos.length < todos.length) grupos = elegidos.map((g) => ({ id: g.id, nombre: g.nombre }));
+    } else objetivo = configurados;
 
     const pasos: PasoMapa[] = objetivo.map((o) => ({
       clave: o.code,
@@ -99,21 +113,12 @@ export class ActualizadorMapaRutasService {
       hechas: 0,
       errores: 0,
     }));
-    const a = await this.datos.crear(pais, usuario, opl ? objetivo[0].code : null, pasos);
+    const a = await this.datos.crear(pais, usuario, { opl: code ? objetivo[0].code : null, grupos }, pasos);
     this.estados.delete(pais);
     const marcha: { cancelar: string | null; corrida?: Promise<void> } = { cancelar: null };
     this.enMarcha.set(a.id, marcha);
     marcha.corrida = this.correr(a, usuario, objetivo, pasos);
     return a;
-  }
-
-  /** Un OPL que no está en la configuración, con sus zonas de Ripley */
-  private async buscado(pais: string, code: string): Promise<OplMapa> {
-    try {
-      return await this.configuracion.refrescarZonas(pais, { code, nombre: code, id: null, zonas: [], elegidas: null, color: null });
-    } catch (e) {
-      throw new BadRequestException((e as Error).message);
-    }
   }
 
   /** La corrida de una actualización de este proceso, para esperarla (las pruebas) */
@@ -269,8 +274,8 @@ export class ActualizadorMapaRutasService {
     };
   }
 
-  /** El servicio (SE, ST…) de cada ruta, si la activación masiva lo da con el mismo id */
-  private async ponerServicios(pais: string, leidos: Leido[], avisos: string[]) {
+  /** El servicio (SE, ST…) de cada ruta, si la activación masiva lo da con el mismo id (también para la lectura de una persona) */
+  async ponerServicios(pais: string, leidos: Leido[], avisos: string[]) {
     const couriers = leidos.map((l) => l.opl.id).filter((id): id is string => !!id);
     if (!couriers.length || !leidos.some((l) => l.rutas.length)) return;
     try {
@@ -300,25 +305,18 @@ export class ActualizadorMapaRutasService {
   ): Promise<FotoMapaRutas> {
     const ahora = new Date().toISOString();
     const leidoDe = new Map(leidos.map((l) => [l.opl.code, l]));
-    const enConfig = new Set(configurados.map((o) => o.code));
     const opls: OplFoto[] = [];
     const rutas: RutaFoto[] = [];
 
-    // Los configurados, el buscado que se leyó ahora y, si solo se leyó uno, los buscados de antes.
-    // Actualizar todo deja solo los configurados.
-    const deFoto = (p: OplFoto): OplMapa => ({ code: p.code, nombre: p.nombre, id: null, zonas: p.zonas, elegidas: null, color: null });
-    const buscados = [
-      ...leidos.filter((l) => !enConfig.has(l.opl.code)).map((l) => l.opl),
-      ...(a.parametros?.opl ? (previa?.opls ?? []).filter((p) => !enConfig.has(p.code) && !leidoDe.has(p.code)).map(deFoto) : []),
-    ];
-
-    for (const o of [...configurados, ...buscados]) {
+    // Solo los configurados: lo que alguien buscó en «Rutas por OPL» nunca entra en la foto
+    // (y lo que entró antes, cuando se guardaba, sale ahora)
+    const buscado = false;
+    for (const o of configurados) {
       const l = leidoDe.get(o.code);
       const antes = previa?.opls.find((p) => p.code === o.code) ?? null;
       const rutasAntes = (previa?.rutas ?? []).filter((r) => r.opl === o.code);
-      const buscado = !enConfig.has(o.code);
       if (!l) {
-        // No se leyó esta vez (se actualizó otro OPL): queda como estaba
+        // No se leyó esta vez (se actualizaron otros grupos u otro OPL): queda como estaba
         opls.push(antes ? { ...antes, nombre: o.nombre, color: o.color, buscado } : sinLeer(o));
         rutas.push(...rutasAntes.filter((r) => !o.elegidas || o.elegidas.includes(r.mainZone)));
         continue;
@@ -349,8 +347,11 @@ export class ActualizadorMapaRutasService {
     };
   }
 
-  /** Dónde cae cada distrito: de la foto anterior si ya los conocía todos; si no, del árbol de regiones */
-  private async lugares(
+  /**
+   * Dónde cae cada distrito: de la foto anterior si ya los conocía todos; si no, del
+   * árbol de regiones (guardado unas horas; si aun así falta alguno, se lee de nuevo).
+   */
+  async lugares(
     pais: string,
     rutas: RutaFoto[],
     previa: FotoMapaRutas | null,
@@ -358,11 +359,15 @@ export class ActualizadorMapaRutasService {
   ): Promise<Record<string, LugarRipley>> {
     const ids = [...new Set(rutas.map((r) => r.distrito).filter(Boolean))];
     let conocidos: Record<string, LugarRipley> = previa?.lugares ?? {};
-    if (ids.some((id) => !conocidos[id])) {
-      const geografia = await this.diagnostico.geografia(pais);
-      conocidos = Object.fromEntries(
-        geografia.map((d) => [d.id, { region: d.region, provincia: d.provincia, distrito: d.distrito, identifier: d.identifier }]),
-      );
+    for (const fresca of [false, true]) {
+      if (!ids.some((id) => !conocidos[id])) break;
+      const geografia = await this.diagnostico.geografiaGuardada(pais, fresca);
+      conocidos = {
+        ...conocidos,
+        ...Object.fromEntries(
+          geografia.map((d) => [d.id, { region: d.region, provincia: d.provincia, distrito: d.distrito, identifier: d.identifier }]),
+        ),
+      };
     }
     const sinLugar = ids.filter((id) => !conocidos[id]);
     if (sinLugar.length)

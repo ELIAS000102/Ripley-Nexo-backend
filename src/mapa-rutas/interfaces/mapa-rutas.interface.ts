@@ -17,11 +17,24 @@ export interface OplMapa {
   elegidas: string[] | null;
   /** Color en el mapa (#rrggbb); null = el que toque */
   color: string | null;
+  /** El grupo en que está (lo pone la lectura; no se guarda dentro del OPL) */
+  grupo?: string;
 }
 
-/** Lo que se guarda en la tabla `reportes` (tipo `mapa_rutas`) */
-export interface ConfiguracionMapaRutas {
+/** Un grupo de OPL de la configuración: se agregan poco a poco y cada persona elige cuáles ve */
+export interface GrupoMapa {
+  id: string;
+  nombre: string;
   opls: OplMapa[];
+}
+
+/**
+ * Lo que se guarda en la tabla `reportes` (tipo `mapa_rutas`). Antes de los grupos
+ * se guardaba `opls` suelto: se lee como un solo grupo.
+ */
+export interface ConfiguracionMapaRutas {
+  grupos?: GrupoMapa[];
+  opls?: OplMapa[];
 }
 
 /** Dónde está un distrito (o comuna) según el árbol de regiones de Ripley */
@@ -64,9 +77,26 @@ export interface OplFoto {
   zonas: ZonaMapa[];
   leidoEn: string | null;
   error: string | null;
-  /** Leído al buscarlo en «Rutas por OPL», sin estar en la configuración: la próxima actualización de todo lo quita */
+  /**
+   * Solo en la lectura de una persona (`POST /mapa-rutas/consultas`): el OPL no está
+   * en la configuración. La foto compartida ya no guarda OPL buscados.
+   */
   buscado: boolean;
 }
+
+/** Lo que una persona lee de un OPL en «Rutas por OPL»: solo para ella, no toca la foto */
+export interface ConsultaOplMapa {
+  opl: OplFoto;
+  lugares: Record<string, LugarRipley>;
+  rutas: RutaFoto[];
+  avisos: string[];
+}
+
+/** Lo que va contando esa lectura, una línea NDJSON por evento */
+export type EventoConsultaMapa =
+  | { tipo: 'avance'; hechas: number; total: number; actual: string }
+  | ({ tipo: 'resultado' } & ConsultaOplMapa)
+  | { tipo: 'error'; mensaje: string };
 
 /** La foto de las rutas de un país: lo que ven las dos vistas del mapa */
 export interface FotoMapaRutas {

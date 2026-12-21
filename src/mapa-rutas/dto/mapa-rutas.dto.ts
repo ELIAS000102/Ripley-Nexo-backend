@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsString,
   Matches,
+  MaxLength,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -32,13 +33,32 @@ export class OplMapaDto {
   color?: string | null;
 }
 
-/** La configuración del mapa de un país, entera */
-export class GuardarConfiguracionMapaRutasDto extends PaisDto {
+/** Un grupo de OPL; sin id, es nuevo (el backend le pone uno) */
+export class GrupoMapaDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-z0-9-]{1,40}$/, { message: 'El id de un grupo va en minúsculas, números y guiones' })
+  id?: string;
+
+  @IsString()
+  @IsNotEmpty({ message: 'Cada grupo necesita un nombre' })
+  @MaxLength(60)
+  nombre: string;
+
   @IsArray()
-  @ArrayMaxSize(60, { message: 'Como mucho 60 OPL en el mapa' })
+  @ArrayMaxSize(60)
   @ValidateNested({ each: true })
   @Type(() => OplMapaDto)
   opls: OplMapaDto[];
+}
+
+/** La configuración del mapa de un país, entera: sus grupos y, en cada uno, sus OPL */
+export class GuardarConfiguracionMapaRutasDto extends PaisDto {
+  @IsArray()
+  @ArrayMaxSize(30, { message: 'Como mucho 30 grupos en el mapa' })
+  @ValidateNested({ each: true })
+  @Type(() => GrupoMapaDto)
+  grupos: GrupoMapaDto[];
 
   /** El `actualizadoEn` que se leyó: 409 si otra persona guardó después */
   @IsOptional()
@@ -51,10 +71,27 @@ export class GuardarConfiguracionMapaRutasDto extends PaisDto {
   forzar?: boolean;
 }
 
-/** «Actualizar rutas»: todo el país o un OPL de la configuración */
+/** «Actualizar rutas»: todo el país, unos grupos (`grupos=a,b`) o un OPL de la configuración */
 export class ActualizarMapaRutasDto extends PaisDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
   opl?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.split(',').map((x) => x.trim()).filter(Boolean) : value,
+  )
+  @IsArray()
+  @ArrayMaxSize(30)
+  @IsString({ each: true })
+  grupos?: string[];
+}
+
+/** «Rutas por OPL»: lee un OPL cualquiera solo para quien lo pide */
+export class ConsultarOplMapaDto extends PaisDto {
+  @IsString()
+  @IsNotEmpty({ message: 'Falta el código del OPL' })
+  @MaxLength(20)
+  opl: string;
 }

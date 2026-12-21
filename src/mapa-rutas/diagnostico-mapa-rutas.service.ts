@@ -23,6 +23,8 @@ export interface DistritoRipley {
 
 /** Cuántos ids de ruta se enseñan como muestra cuando no coinciden */
 const MUESTRA = 10;
+/** Cuánto se guarda la geografía de un país para el mapa */
+const GEOGRAFIA_MS = 6 * 60 * 60_000;
 
 /**
  * La fase 0 del mapa de rutas (`docs/plan-mapa-rutas.md`): medir antes de construir.
@@ -41,6 +43,7 @@ const MUESTRA = 10;
 @Injectable()
 export class DiagnosticoMapaRutasService {
   private readonly logger = new Logger(DiagnosticoMapaRutasService.name);
+  private readonly geografias = new Map<string, { hasta: number; promesa: Promise<DistritoRipley[]> }>();
 
   constructor(
     private readonly ripley: RipleyHttpService,
@@ -60,6 +63,19 @@ export class DiagnosticoMapaRutasService {
       geografia: { regiones: new Set(geografia.map((d) => d.region)).size, distritos: geografia },
       opl: delOpl,
     };
+  }
+
+  /**
+   * La geografía de unas horas atrás, para el mapa (leerla entera tarda). `fresca`
+   * la vuelve a leer: un distrito que no está puede ser nuevo en Ripley.
+   */
+  geografiaGuardada(pais: string, fresca = false): Promise<DistritoRipley[]> {
+    const guardada = this.geografias.get(pais);
+    if (!fresca && guardada && guardada.hasta > Date.now()) return guardada.promesa;
+    const promesa = this.geografia(pais);
+    this.geografias.set(pais, { hasta: Date.now() + GEOGRAFIA_MS, promesa });
+    promesa.catch(() => this.geografias.delete(pais));
+    return promesa;
   }
 
   /** Todos los distritos del país, región por región, con su provincia */

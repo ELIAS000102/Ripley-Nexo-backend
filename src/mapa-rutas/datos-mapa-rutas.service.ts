@@ -35,8 +35,14 @@ export interface ActualizacionMapa {
   actual: string | null;
   error: string | null;
   pasos: PasoMapa[];
-  /** Un OPL (`opl`) o todo el país (null) */
-  parametros: { opl: string | null } | null;
+  /** Un OPL (`opl`), unos grupos (`grupos`) o todo el país (los dos null) */
+  parametros: ParametrosActualizacionMapa | null;
+}
+
+export interface ParametrosActualizacionMapa {
+  opl: string | null;
+  /** Los grupos leídos, por id y con su nombre (para el aviso) */
+  grupos?: { id: string; nombre: string }[] | null;
 }
 
 interface FilaActualizacion {
@@ -52,7 +58,7 @@ interface FilaActualizacion {
   actual: string | null;
   error: string | null;
   pasos?: PasoMapa[] | null;
-  parametros?: { opl: string | null } | null;
+  parametros?: ParametrosActualizacionMapa | null;
 }
 
 const aActualizacion = (f: FilaActualizacion): ActualizacionMapa => ({
@@ -125,7 +131,7 @@ export class DatosMapaRutasService {
   async crear(
     pais: string,
     usuario: UsuarioAutenticado,
-    opl: string | null,
+    parametros: ParametrosActualizacionMapa,
     pasos: PasoMapa[],
   ): Promise<ActualizacionMapa> {
     const otra = await this.enCurso(pais);
@@ -145,7 +151,7 @@ export class DatosMapaRutasService {
         total: pasos.reduce((n, p) => n + p.total, 0),
         actual: 'Leyendo las zonas de los OPL',
         pasos,
-        parametros: { opl },
+        parametros,
       })
       .select('*')
       .single();
