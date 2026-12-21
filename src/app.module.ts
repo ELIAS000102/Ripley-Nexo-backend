@@ -26,6 +26,7 @@ import { OplMasivoModule } from './configuracion/tipo-servicio/opl-masivo/opl-ma
 import { OplModule } from './configuracion/tipo-servicio/opl/opl.module.js';
 import { TransfModule } from './configuracion/transf-suc/transf.module.js';
 import { RutasModule } from './configuracion/rutas/rutas.module.js';
+import { MapaRutasModule } from './mapa-rutas/mapa-rutas.module.js';
 import { AtajosModule } from './configuracion/atajos/atajos.module.js';
 import { RutinasModule } from './rutinas/rutinas.module.js';
 import { NotificacionesModule } from './notificaciones/notificaciones.module.js';
@@ -65,6 +66,7 @@ import { EnVivoModule } from './en-vivo/en-vivo.module.js';
     OplModule,
     TransfModule,
     RutasModule,
+    MapaRutasModule,
     AtajosModule,
     RutinasModule,
     NotificacionesModule,

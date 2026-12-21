@@ -8,5 +8,6 @@ import { RutasService } from './rutas.service.js';
   imports: [RipleyModule],
   controllers: [RutasController],
   providers: [RutasService],
+  exports: [RutasService],
 })
 export class RutasModule {}
