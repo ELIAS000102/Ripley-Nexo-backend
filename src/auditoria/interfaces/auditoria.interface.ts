@@ -15,9 +15,8 @@ export interface RegistroUso {
   /** Nombre corto de la operación: "picking.actualizar", "auth.login"… */
   accion: string;
   /**
-   * Por dónde entró la petición: "agente" si vino del agente de IA, "directo"
-   * si vino del panel o de una llamada normal. Lo declara el cliente con la
-   * cabecera X-Origen, así que sirve para trazar, no para autorizar.
+   * Quién lo hizo: "agente" si fue el agente de IA (lo registra él al aplicar),
+   * "directo" si vino del panel o de una llamada normal.
    */
   origen: string;
   metodo: string;

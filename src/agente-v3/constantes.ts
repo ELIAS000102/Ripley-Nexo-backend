@@ -4,7 +4,7 @@
  */
 
 /**
- * Los nodos Gemini del flujo, en el orden en que se prueban. Todos son
+ * Los modelos de Gemini, en el orden en que se prueban. Todos son
  * Flash-Lite: con la cuota gratuita, el Flash da 20 llamadas al día por cuenta
  * y el Flash-Lite 500 (agente-v3/PLAN.md, "Límite: la cuota gratuita").
  */
@@ -20,8 +20,8 @@ export const TODOS_LOS_MODELOS = MODELOS_DE_APRENDER;
 export const CUENTAS = [1, 2, 3] as const;
 /**
  * Los días de una consulta de capacidad cuando la persona no dice cuántos
- * (decisión del usuario, 2026-11-18: de 7 a 12). Solo en la v3: el DTO del
- * backend sigue en 7 por defecto, que es lo que pide la v2 de n8n.
+ * (decisión del usuario, 2026-11-18: de 7 a 12). El DTO del backend sigue en 7
+ * por defecto, que es lo que piden los atajos.
  */
 export const DIAS_CAPACIDAD = 12;
 

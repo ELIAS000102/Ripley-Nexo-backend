@@ -7,9 +7,8 @@ import { ContextoPeticion } from '../nucleo/contexto/contexto-peticion.service.j
 const SIN_MARCA_SIMULACRO = 'sinMarcaSimulacro';
 
 /**
- * Una ruta cuya respuesta no habla de Ripley —el aviso de un paso de una
- * rutina—: no se marca. Diría "esta petición no intentó escribir nada" de sí
- * misma, y quien la lee lo tomaría por el paso entero.
+ * Una ruta que contesta con su propio flujo de eventos o cuya respuesta no
+ * habla de Ripley: no se marca.
  */
 export const SinMarcaSimulacro = () => SetMetadata(SIN_MARCA_SIMULACRO, true);
 

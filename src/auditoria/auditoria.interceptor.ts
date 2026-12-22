@@ -61,8 +61,8 @@ export class AuditoriaInterceptor implements NestInterceptor {
 
     const base = {
       accion,
-      // Lo declara el cliente: n8n manda "agente", el panel no manda nada
-      origen: request.get('x-origen')?.toLowerCase() === 'agente' ? 'agente' : 'directo',
+      // Lo que cambia el agente lo registra él mismo, con origen "agente"
+      origen: 'directo',
       metodo: request.method,
       endpoint: request.path,
       datos: this.auditoria.censurar({

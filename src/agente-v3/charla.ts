@@ -5,7 +5,7 @@ import { sinAcentos } from '../nucleo/texto.js';
  * revisa el código: una charla no da datos, así que una cifra o un código que
  * no estaban en el mensaje la invalidan, y va una frase fija.
  *
- * Lo que la v3 sabe hacer lo dice el código, no el modelo: es la lista de verdad.
+ * Lo que el agente sabe hacer lo dice el código, no el modelo: es la lista de verdad.
  */
 
 const AYUDA = [
@@ -14,7 +14,7 @@ const AYUDA = [
   '**Calcular** con lo que te acabo de traer: sumas, máximos, porcentajes, filtros o explicarte una fila ("la suma de los centralizados", "solo las inactivas", "explícame la de Breña").',
   'Seguir la conversación: "¿y de Chile?", "¿y mañana?", "lo mismo para la 20027".',
   'Decirte lo que tengo guardado: tiendas, OPL, CDs, servicios y atajos.',
-  'Todavía no hago **cambios** (cerrar, activar, reasignar) ni **rutinas**: para eso, usa la v2.',
+  'Con el **modo editor**, hacer **cambios** (cerrar, activar, reasignar, cambiar un asignado, un servicio o una transferencia): te enseño cómo quedaría, te pregunto antes de aplicarlo y luego puedes deshacerlo.',
 ];
 
 const esPedidoDeAyuda = (m: string) =>

@@ -488,8 +488,8 @@ describe('Editar un tipo de servicio: lo que llega tras validar', () => {
 
   const validar = (cuerpo: Record<string, unknown>) => pipe.transform(cuerpo, meta) as Promise<EditarTipoServicioDto>;
 
-  /** Un cuerpo como el que arma n8n: todos los campos, vacíos los que no usó */
-  const comoN8n = (relleno: Record<string, unknown>) => ({
+  /** Un cuerpo con todos los campos, vacíos los que no usó */
+  const conVacios = (relleno: Record<string, unknown>) => ({
     opl: '1130',
     servicio: 'DT',
     zona: '',
@@ -504,11 +504,11 @@ describe('Editar un tipo de servicio: lo que llega tras validar', () => {
 
   /**
    * El caso que rompió en producción: desactivar un servicio no lleva hora de
-   * corte, pero n8n manda `corte: ''` igualmente y el formato HH:MM lo
+   * corte, pero llegaba `corte: ''` igualmente y el formato HH:MM lo
    * rechazaba. El cambio no se llegaba a intentar.
    */
   it('un corte vacío no dispara el formato HH:MM', async () => {
-    const dto = await validar(comoN8n({ activo: 'false', enCheckout: 'false' }));
+    const dto = await validar(conVacios({ activo: 'false', enCheckout: 'false' }));
 
     expect(dto.corte).toBeUndefined();
     expect(dto.dia).toBeUndefined();
@@ -517,7 +517,7 @@ describe('Editar un tipo de servicio: lo que llega tras validar', () => {
   });
 
   it('y una hora mal escrita sí se sigue rechazando', async () => {
-    const motivos = await validar(comoN8n({ dia: 'jueves', corte: '25:99' })).then(
+    const motivos = await validar(conVacios({ dia: 'jueves', corte: '25:99' })).then(
       () => [] as string[],
       (e: { response?: { message?: string[] } }) => e.response?.message ?? [],
     );
@@ -526,14 +526,14 @@ describe('Editar un tipo de servicio: lo que llega tras validar', () => {
   });
 
   it('una hora buena pasa tal cual', async () => {
-    const dto = await validar(comoN8n({ dia: 'jueves', corte: '17:00' }));
+    const dto = await validar(conVacios({ dia: 'jueves', corte: '17:00' }));
 
     expect(dto.corte).toBe('17:00');
     expect(dto.dia).toBe('jueves');
   });
 
   it('los filtros vacíos llegan como ausentes', async () => {
-    const dto = await validar(comoN8n({ activo: 'false' }));
+    const dto = await validar(conVacios({ activo: 'false' }));
 
     expect(dto.zona).toBeUndefined();
     expect(dto.agenda).toBeUndefined();

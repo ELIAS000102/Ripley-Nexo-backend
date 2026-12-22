@@ -161,7 +161,7 @@ function armar(contexto: ContextoTurno = CTX) {
     turnos as never,
     ctxServ as never,
     ejecucion,
-    { registrar: vi.fn(), estaInterrumpida: () => false } as never,
+    { estaInterrumpida: () => false } as never,
     supabase as never,
     aprendizaje as never,
   );

@@ -27,7 +27,7 @@ import { POR_VEZ } from '../constantes/limites.constants.js';
 /**
  * Un vacío es "no lo estoy indicando", no un false.
  *
- * n8n manda todos los campos de una herramienta, rellenos o no, así que sin
+ * Pueden llegar todos los campos de una herramienta, rellenos o no, y sin
  * esto "solo cambia la hora de corte" apagaría el servicio de paso.
  */
 function aBooleano(value: unknown): boolean | undefined {
@@ -53,7 +53,7 @@ function aNumero(value: unknown): unknown {
  *
  * Es el que faltaba, y se notó. `@IsOptional()` de class-validator solo se
  * salta la validación cuando el valor es `undefined` o `null` — **el vacío sí
- * la pasa**, así que el `corte: ''` que manda n8n al desactivar un servicio
+ * la pasa**, así que un `corte: ''` al desactivar un servicio
  * chocaba contra el formato HH:MM y tumbaba la petición entera por un campo
  * que nadie había rellenado.
  */
@@ -161,10 +161,8 @@ export class EditarCapacidadDto extends PaisDto {
   /**
    * Capacidad asignada. Si se omite, se deja la que ya tenía.
    *
-   * El `''` cuenta como ausente: esto llega en el cuerpo, y el pipe que limpia
-   * los vacíos solo mira los query params. n8n manda igualmente los campos que
-   * el modelo no rellenó, así que sin esto "solo desactiva el día" no haría lo
-   * que se pidió.
+   * El `''` cuenta como ausente: sin esto, "solo desactiva el día" con el
+   * asignado vacío no haría lo que se pidió.
    *
    * La conversión a número va **dentro** de este `@Transform` y no en un
    * `@Type(() => Number)` aparte. Con los dos decoradores, el tipado corre

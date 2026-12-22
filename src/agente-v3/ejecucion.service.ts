@@ -64,7 +64,7 @@ import { ConsultasConIdsService } from '../agente/ids/consultas-con-ids.service.
 
 /**
  * Etapa 6 · Ejecutar: un paso del plan, con los services del backend en el
- * mismo proceso (sin HTTP, sin n8n). Un fallo no rompe el turno: el paso queda
+ * mismo proceso, sin HTTP. Un fallo no rompe el turno: el paso queda
  * con su error, los que dependían de él no se hacen, y la respuesta lo dice.
  */
 
@@ -131,7 +131,7 @@ function sinCambioDe(codigos: string[], extra: Record<string, unknown>, motivo: 
 }
 
 /**
- * El error de una edición de la v2, para el chat: sin "No se cambió nada de lo
+ * El error de una edición, para el chat: sin "No se cambió nada de lo
  * N pedido. Motivos:" delante y cada motivo separado.
  */
 export function enClaro(error: string): string {
@@ -517,7 +517,7 @@ export class EjecucionV3Service {
     cuerpos?: Array<Record<string, unknown>>,
   ): Promise<unknown> {
     const h = herramienta(paso.herramienta);
-    if (!h) throw new Error(`La v3 no sabe usar «${paso.herramienta}»`);
+    if (!h) throw new Error(`Nora no sabe usar «${paso.herramienta}»`);
     // Un cambio ya armado (deshacer): sus cuerpos tal cual, en vista previa
     if (h.edicion && paso.cuerpos?.length) return this.previaArmada(usuario, h.id, paso.cuerpos, cuerpos);
     const plano0: Record<string, unknown> = { pais: contexto.pais };
@@ -684,7 +684,7 @@ export class EjecucionV3Service {
           ? this.conIds.consultar(usuario, 'simulacion', dto)
           : this.simulacion.simular(usuario, dto as never);
       default:
-        throw new Error(`La v3 no sabe usar «${id}»`);
+        throw new Error(`Nora no sabe usar «${id}»`);
     }
   }
 
@@ -722,7 +722,7 @@ export class EjecucionV3Service {
   /** El DTO de un cuerpo guardado, validado otra vez (como en la ruta del agente) */
   private async dtoDe(id: string, cuerpo: Record<string, unknown>): Promise<object> {
     const h = herramienta(id);
-    if (!h) throw new Error(`La v3 no sabe usar «${id}»`);
+    if (!h) throw new Error(`Nora no sabe usar «${id}»`);
     const dto = plainToInstance(h.dto, cuerpo, { enableImplicitConversion: true });
     const fallos = await validate(dto as object, { whitelist: true });
     if (fallos.length)
@@ -812,13 +812,13 @@ export class EjecucionV3Service {
       case 'editar_transferencia':
         return this.editarTransferencia.editar(usuario, dto as never);
       default:
-        return Promise.reject(new Error(`La v3 no sabe usar «${id}»`));
+        return Promise.reject(new Error(`Nora no sabe usar «${id}»`));
     }
   }
 
   /**
-   * La edición masiva de la v2 se niega a pasar de 30 agendas, y en la v2 sigue
-   * igual. En la v3 no hay tope (decisiones del usuario: en la vista previa el
+   * La edición masiva se niega por defecto a pasar de 30 agendas. En el chat no
+   * hay tope (decisiones del usuario: en la vista previa el
    * 2026-11-08, y al aplicar el 2026-11-13): la vista previa enseña cuántas
    * son y el «¿Procedo?» lo dice antes del "sí". Y "ya estaban así" no es un
    * error: es que no cambiaría nada.

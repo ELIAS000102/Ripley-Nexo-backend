@@ -49,7 +49,7 @@ y la configuración de los reportes: los grupos de tiendas del reporte ST y los 
 **Un panel web**: una página HTML de un solo archivo, sin instalación, con una pestaña por
 área y el chat de la agente.
 
-**Silvana**, la agente de IA: un flujo de n8n que conversa con los usuarios y consulta el
+**Silvana**, la agente de IA (en el panel, Nora): vive en este backend, conversa con los usuarios y consulta el
 backend en su nombre, con la sesión de quien pregunta. Por defecto solo puede consultar; un
 interruptor en el chat la pasa a modo editor y entonces puede ajustar capacidades, con
 confirmación previa y un permiso que se apaga solo.
@@ -109,11 +109,11 @@ para usarlo.
 | --- | --- |
 | `nucleo/` | La base: el contexto de cada petición, Supabase, el cifrado, fechas y comparación de textos. No importa de ninguna otra carpeta |
 | `ripley/` | El cliente de la API corporativa (ritmo, cupo, simulacro) y la credencial de cada usuario |
-| `seguridad/` | `sesion/`: login, perfil y el guard de sesión. `agente/`: lo que acota a la agente (lista cerrada, modo editor, "Detener") |
+| `seguridad/` | `sesion/`: login, perfil y el guard de sesión. `agente/`: lo que acota a la agente (modo editor, "Detener") |
 | `auditoria/` | El registro de cambios |
 | `agendas/`, `configuracion/`, `reportes/`, `simulacion/`, `lead_time/` | Las áreas de la operación |
-| `agente/`, `agente-v3/` | Las herramientas de la agente (v2, por n8n) y la v3, que corre en el backend |
-| `rutinas/`, `notificaciones/`, `chats/`, `n8n/` | Lo que la agente hace sola, sus avisos, las conversaciones y la limpieza de n8n |
+| `agente/`, `agente-v3/` | Lo que la agente puede consultar y cambiar, y la agente: el turno de cada mensaje y sus llamadas a Gemini |
+| `rutinas/`, `notificaciones/`, `chats/` | Las rutinas guardadas (hoy no corren), los avisos y las conversaciones |
 
 ## Documentación
 

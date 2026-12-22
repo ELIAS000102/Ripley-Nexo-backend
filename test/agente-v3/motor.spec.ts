@@ -6,7 +6,7 @@ import { GeminiService, type Prompt, type SalidaGemini } from '../../src/agente-
 import { MotorV3Service, type EventoV3 } from '../../src/agente-v3/motor/motor.service.js';
 
 /**
- * Fase A de la migración (2026-11-13): el agente vive en el backend, sin n8n.
+ * Fase A de la migración (2026-11-13): el agente vive en el backend.
  * El adaptador de Gemini (con un fetch de mentira: no gasta cuota) y el motor
  * que recorre el turno entero con eventos.
  */
@@ -180,7 +180,7 @@ function armar(guion: Record<string, SalidaGemini[]>, { interrumpida = false } =
     {} as never,
     {} as never,
   );
-  const interrupcion = { registrar: vi.fn(), estaInterrumpida: vi.fn(() => interrumpida) };
+  const interrupcion = { estaInterrumpida: vi.fn(() => interrumpida) };
   const agente = new AgenteV3Service(
     turnos as never,
     ctxServ as never,
@@ -196,7 +196,7 @@ function armar(guion: Record<string, SalidaGemini[]>, { interrumpida = false } =
 
 const tipos = (ev: EventoV3[]) => ev.map((e) => (e.tipo === 'etapa' ? `etapa:${e.etapa}` : e.tipo));
 
-describe('MotorV3Service: el turno entero, sin n8n', () => {
+describe('MotorV3Service: el turno entero', () => {
   it('un mensaje: clasificar → armar → el aviso del plan → el paso → la respuesta, con un evento por cosa', async () => {
     const { motor, masivo } = armar({ clasificar: [{ salida: CONSULTA }], armar: [{ salida: PLAN }] });
     const ev = await motor.todo(motor.mensaje(USUARIO, { mensaje: 'dame las sucursales de la RT', chat_id: 'c' }));

@@ -4,22 +4,12 @@ import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface
 import { InterrumpirDto } from './dto/seguridad-agente.dto.js';
 import { InterrupcionAgenteService } from './interrupcion.service.js';
 
-/**
- * El botón "Detener" del chat.
- *
- * No lleva `@PermitidoAgente()`: la usa la persona desde el panel, y el agente
- * no tiene por qué cortar peticiones, ni las suyas ni las de nadie.
- */
+/** El botón "Detener" del chat */
 @Controller('agente')
 export class InterrupcionAgenteController {
   constructor(private readonly interrupcion: InterrupcionAgenteService) {}
 
-  /**
-   * POST /agente/interrumpir  { "peticion": "…" }
-   *
-   * Corta las herramientas de esa petición y, si el backend tiene acceso a la
-   * API de n8n, para la ejecución. Responde si n8n confirmó que la paró.
-   */
+  /** POST /agente/interrumpir  { "peticion": "…" } — el agente no lee ni escribe nada más para esa petición */
   @Post('interrumpir')
   @HttpCode(200)
   interrumpir(@Usuario() usuario: UsuarioAutenticado, @Body() body: InterrumpirDto) {

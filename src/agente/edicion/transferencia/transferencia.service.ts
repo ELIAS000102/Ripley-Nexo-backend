@@ -165,8 +165,7 @@ export class EditarTransferenciaAgenteService {
   /**
    * Los destinos de una petición, que pueden ser uno o varios.
    *
-   * Llegan por coma porque es como los escribe una persona y como los manda
-   * n8n. "Sube el desfase de la 20021 y la 20022 a 4 días" es una decisión, no
+   * Llegan por coma porque es como los escribe una persona. "Sube el desfase de la 20021 y la 20022 a 4 días" es una decisión, no
    * dos: pedir una confirmación por destino convierte una frase en una
    * conversación y el usuario abandona a mitad.
    */

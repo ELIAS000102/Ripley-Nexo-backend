@@ -14,7 +14,7 @@ import { aplicarRespuesta, preguntaDeNombre } from '../../src/agente-v3/pregunta
 /**
  * El resto de la fase 1 de la v3 (agente-v3/PLAN.md): las consultas a mano (1b),
  * los cálculos con lo que trajo el anterior (1c), las preguntas (1d) y la
- * conversación genérica. Con dobles en lugar de Ripley, Supabase y n8n.
+ * conversación genérica. Con dobles en lugar de Ripley y Supabase.
  */
 
 const HOY = '2026-11-07';
@@ -470,7 +470,7 @@ function armarServicio(contexto: ContextoTurno) {
     {} as never,
     {} as never,
   );
-  const interrupcion = { registrar: vi.fn(), estaInterrumpida: vi.fn(() => false) };
+  const interrupcion = { estaInterrumpida: vi.fn(() => false) };
   const servicio = new AgenteV3Service(
     turnos as never,
     ctxServ as never,

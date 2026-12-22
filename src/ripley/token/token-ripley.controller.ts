@@ -11,8 +11,8 @@ import { TokenRipleyService } from './token-ripley.service.js';
  * El token entra por aquí y no vuelve a salir: no hay ningún endpoint que lo
  * devuelva. Solo se puede saber si está configurado y cuándo se actualizó.
  *
- * El agente de IA no tiene acceso a estas rutas —ninguna lleva
- * @PermitidoAgente()—, así que no puede leer ni cambiar credenciales.
+ * El agente de IA no tiene ninguna herramienta que llegue aquí, así que no puede
+ * leer ni cambiar credenciales.
  */
 @Controller('configuracion/token-ripley')
 export class TokenRipleyController {

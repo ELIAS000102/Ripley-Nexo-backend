@@ -10,8 +10,8 @@ import type { ContextoTurno } from '../interfaces/agente-v3.interface.js';
  * Es el del candidato `agente-v3/fase0/candidatos/clasificar.mjs` (83 % en los
  * 109 casos reales), con dos cambios que pedía su medición: el país del chat
  * (elegía atajos de Chile en chats de Perú) y que "su …" sobre lo que ya trajo
- * un atajo no lo vuelve a ejecutar. El nodo Gemini de n8n no admite esquema de
- * salida: el JSON se pide aquí y lo comprueba `leerClasificacion`.
+ * un atajo no lo vuelve a ejecutar. El JSON se pide aquí y lo comprueba
+ * `leerClasificacion`.
  */
 
 const NOMBRE_PAIS = { PE: 'Perú', CL: 'Chile' } as const;

@@ -9,7 +9,7 @@ import { GeminiService } from './gemini.service.js';
 
 /**
  * El motor de la v3 (agente-v3/PLAN.md, 2026-11-13: el agente vive en el
- * backend, sin n8n). Recorre un turno por sus etapas —las mismas de siempre,
+ * backend). Recorre un turno por sus etapas —las mismas de siempre,
  * que dicen qué sigue en `camino`— y llama a Gemini cuando una etapa lo pide.
  * Lo que pasa lo cuenta con eventos, para que el panel lo enseñe en vivo:
  *
@@ -142,7 +142,7 @@ export class MotorV3Service {
         // Aplicando, lo corta `aplicar` mismo (para responder con lo que ya se aplicó)
         if (
           peticionId &&
-          this.interrupcion.estaInterrumpida(peticionId) &&
+          this.interrupcion.estaInterrumpida(peticionId, usuario.id) &&
           !['responder', 'preguntar', 'fin', 'aplicar'].includes(s.camino)
         ) {
           s = await this.agente.detener(usuario, s.turno_id);

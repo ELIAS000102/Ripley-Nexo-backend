@@ -3,23 +3,21 @@ import { Auditar } from '../auditoria/decorators/auditar.decorator.js';
 import { Usuario } from '../seguridad/sesion/decorators/usuario.decorator.js';
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import { CrearRutinaDto, EditarRutinaDto } from './dto/rutinas.dto.js';
-import { EjecutorRutinasService } from './ejecutor/ejecutor.service.js';
 import { RutinasService } from './rutinas.service.js';
 
 /**
- * Rutinas: tareas que Silvana ejecuta sola, a su hora.
+ * Rutinas: tareas guardadas para que el agente las haga solo, a su hora.
  *
- * **Silvana no las alcanza.** Ninguna ruta lleva `@PermitidoAgente()` y además
- * `/rutinas` está en la lista negra de `AgenteGuard`: una instrucción colada en
- * un dato que lea no puede crear una rutina que luego corra sola con la cuenta
- * de alguien. Las crea, las prueba y las activa una persona desde el panel.
+ * **Hoy no corren.** Las recorría el flujo de n8n, que se retiró el 2026-12-22;
+ * falta que las ejecute la v3 del agente (agente-v3/PLAN.md, fase 4). Aquí
+ * quedan guardarlas y ver lo que hicieron. Como no se pueden probar, tampoco se
+ * puede activar una nueva.
+ *
+ * El agente no las alcanza: las crea y las activa una persona desde el panel.
  */
 @Controller('rutinas')
 export class RutinasController {
-  constructor(
-    private readonly rutinas: RutinasService,
-    private readonly ejecutor: EjecutorRutinasService,
-  ) {}
+  constructor(private readonly rutinas: RutinasService) {}
 
   /** GET /rutinas — todas, con sus horarios, cómo están y cuándo les toca */
   @Get()
@@ -43,52 +41,6 @@ export class RutinasController {
   @Get(':id/ejecuciones/:ejecucion')
   async ejecucion(@Param('id', ParseUUIDPipe) id: string, @Param('ejecucion', ParseUUIDPipe) ejecucion: string) {
     return this.rutinas.ejecucion(id, ejecucion);
-  }
-
-  /**
-   * POST /rutinas/{id}/probar — la recorre entera sin cambiar ninguna agenda.
-   * Responde enseguida con la ejecución creada; el panel la sigue con la de arriba.
-   */
-  @Auditar('rutina.probar')
-  @Post(':id/probar')
-  @HttpCode(202)
-  async probar(@Param('id', ParseUUIDPipe) id: string, @Usuario() usuario: UsuarioAutenticado) {
-    return this.ejecutor.probar(id, usuario);
-  }
-
-  /**
-   * POST /rutinas/{id}/ejecutar — ahora, de verdad: cambia las agendas en Ripley.
-   * Solo una versión con una prueba correcta. Responde enseguida, como probarla.
-   */
-  @Auditar('rutina.ejecutar')
-  @Post(':id/ejecutar')
-  @HttpCode(202)
-  async ejecutar(@Param('id', ParseUUIDPipe) id: string, @Usuario() usuario: UsuarioAutenticado) {
-    return this.ejecutor.ejecutar(id, usuario);
-  }
-
-  /** POST /rutinas/{id}/ejecuciones/{ejecucion}/reanudar — reintenta la tarea que falló y sigue */
-  @Auditar('rutina.reanudar')
-  @Post(':id/ejecuciones/:ejecucion/reanudar')
-  @HttpCode(202)
-  async reanudar(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('ejecucion', ParseUUIDPipe) ejecucion: string,
-    @Usuario() usuario: UsuarioAutenticado,
-  ) {
-    return this.ejecutor.reanudar(id, ejecucion, usuario);
-  }
-
-  /** POST /rutinas/{id}/ejecuciones/{ejecucion}/cancelar — la descarta, corriendo o detenida */
-  @Auditar('rutina.cancelar')
-  @Post(':id/ejecuciones/:ejecucion/cancelar')
-  @HttpCode(200)
-  async cancelar(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('ejecucion', ParseUUIDPipe) ejecucion: string,
-    @Usuario() usuario: UsuarioAutenticado,
-  ) {
-    return this.ejecutor.cancelar(id, ejecucion, usuario);
   }
 
   /** POST /rutinas — se crea desactivada: se activa tras probarla */

@@ -57,7 +57,7 @@ export interface Presentacion {
   etiquetas?: Record<string, string>;
 }
 
-/** Uno de los nodos Gemini del flujo: un modelo de una cuenta */
+/** Un modelo de Gemini de una cuenta */
 export interface ModeloElegido {
   rol: RolModelo;
   cuenta: number;

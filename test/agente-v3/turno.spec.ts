@@ -6,8 +6,8 @@ import { fraseAtajo, markdownAtajo, nombreCorto } from '../../src/agente-v3/resp
 import type { Ejecucion } from '../../src/configuracion/atajos/interfaces/atajos.interface.js';
 
 /**
- * Un turno de la v3 de punta a punta, con dobles en lugar de Supabase, Ripley y
- * n8n: lo que contesta cada ruta (`camino`), que lo que dice el modelo se
+ * Un turno de la v3 de punta a punta, con dobles en lugar de Supabase y Ripley:
+ * lo que contesta cada ruta (`camino`), que lo que dice el modelo se
  * valida y no se arregla, y que la respuesta sale de los datos.
  */
 
@@ -180,7 +180,7 @@ function armar({ ejecucion = SIMULACION_SE, interrumpida = false } = {}) {
     {} as never,
     {} as never,
   );
-  const interrupcion = { registrar: vi.fn(), estaInterrumpida: vi.fn(() => interrumpida) };
+  const interrupcion = { estaInterrumpida: vi.fn(() => interrumpida) };
   const servicio = new AgenteV3Service(
     turnos as never,
     contexto as never,
@@ -197,7 +197,7 @@ const clasif = (o: Record<string, unknown>) =>
 
 describe('Un turno de un atajo, de punta a punta', () => {
   it('turnos → clasificar (con su modelo y su prompt) → ejecutar → responder, y se guarda en la memoria del chat', async () => {
-    const { servicio, rpc, porNombre, interrupcion } = armar();
+    const { servicio, rpc, porNombre } = armar();
     const t = await servicio.crear(USUARIO, {
       mensaje: 'simula la se',
       chat_id: 'chat-1',
@@ -206,7 +206,6 @@ describe('Un turno de un atajo, de punta a punta', () => {
     expect(t.camino).toBe('clasificar');
     expect(t.modelo?.nombre).toBe('gemini-3.5-flash-lite');
     expect(t.prompt?.mensaje).toContain('«simula la se»');
-    expect(interrupcion.registrar).toHaveBeenCalledWith('p1', 'u1');
 
     const c = await servicio.clasificacion(USUARIO, t.turno_id, {
       salida: clasif({ tipo: 'atajo', atajo: 'Simulación SE' }),

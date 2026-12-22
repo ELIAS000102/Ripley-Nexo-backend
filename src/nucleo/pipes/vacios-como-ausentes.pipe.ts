@@ -10,10 +10,6 @@ import { ArgumentMetadata, Injectable, PipeTransform } from '@nestjs/common';
  *
  * Para quien llama, un parámetro vacío significa "no lo estoy indicando".
  *
- * Importa sobre todo para el agente de IA: n8n manda igualmente los parámetros
- * opcionales que el modelo no rellena, y sin esto la consulta más habitual
- * —"la capacidad del almacén X", sin fecha— fallaría siempre.
- *
  * **Vale para el query y para el cuerpo.** Empezó mirando solo el query, y
  * entonces cada DTO con campos de escritura tenía que repetir la regla con un
  * `@Transform` por campo. Eso es conocimiento duplicado, y se notó en cuanto

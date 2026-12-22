@@ -19,10 +19,10 @@ const MAX_USUARIOS = 500;
  *
  * Es la única fuente de verdad sobre si el agente puede escribir. Deliberadamente
  * **no** viaja en la petición: si el modo llegara en una cabecera o en el cuerpo
- * del webhook, cualquiera que hablara con el backend podría declararse en modo
- * editor, y el interruptor sería decorativo. Aquí lo pregunta el guard al
- * servidor, y lo único que puede cambiarlo es `PUT /agente/modo`, que el agente
- * no alcanza.
+ * del mensaje, cualquiera que hablara con el backend podría declararse en modo
+ * editor, y el interruptor sería decorativo. Aquí lo pregunta el agente antes de
+ * cada cambio, y lo único que puede cambiarlo es `PUT /agente/modo`, que el
+ * agente no alcanza.
  *
  * Vive en memoria del proceso a propósito. Un reinicio devuelve a todo el mundo
  * a modo consultor, que es el lado seguro en el que equivocarse; guardarlo en
@@ -75,16 +75,6 @@ export class ModoAgenteService {
     }
 
     return this.estadoDe(expira);
-  }
-
-  /**
-   * Lo que pregunta el guard antes de dejar pasar una escritura.
-   *
-   * Sin usuario devuelve false, no lanza: un fallo aquí tiene que denegar,
-   * nunca permitir.
-   */
-  puedeEscribir(usuarioId?: string): boolean {
-    return !!usuarioId && this.estado(usuarioId).modo === 'editor';
   }
 
   private estadoDe(expira: number): EstadoModo {

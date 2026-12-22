@@ -133,7 +133,7 @@ function armar(opciones: { editor?: boolean } = {}) {
     turnos as never,
     ctxServ as never,
     ejecucion,
-    { registrar: vi.fn(), estaInterrumpida: () => false } as never,
+    { estaInterrumpida: () => false } as never,
     supabase as never,
     {} as never,
     modoServ as never,

@@ -8,13 +8,9 @@ import { ModoAgenteService } from './modo.service.js';
 /**
  * El interruptor que decide si el agente puede escribir.
  *
- * Las dos rutas están en la **lista negra** de `AgenteGuard`, así que responden
- * `403` a una petición del agente aunque alguien las marque por error. Es la
- * garantía de la que dependen todas las demás: un permiso que el permitido
- * puede concederse a sí mismo no es un permiso.
- *
- * Tampoco llevan `SinRastroInterceptor`: como el agente no las alcanza, no hay
- * nada que recortarle, y quien las usa es el panel.
+ * Lo mueve una persona desde el panel. El agente no tiene cómo llegar aquí: sus
+ * herramientas son una lista cerrada (agente-v3/herramientas.ts), y ninguna
+ * toca el modo.
  */
 @Controller('agente/modo')
 export class ModoAgenteController {

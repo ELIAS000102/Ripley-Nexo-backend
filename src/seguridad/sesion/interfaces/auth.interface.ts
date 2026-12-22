@@ -1,6 +1,6 @@
 /*
  * Lo que devuelven el login y el perfil. El usuario de cada petición
- * (UsuarioAutenticado, RequestConUsuario, PermisoRutina) está en
+ * (UsuarioAutenticado, RequestConUsuario) está en
  * nucleo/contexto/usuario.interface.ts.
  */
 

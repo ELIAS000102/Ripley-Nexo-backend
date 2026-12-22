@@ -6,9 +6,7 @@ import { describe, expect, it } from 'vitest';
  * proveedor y no hay ciclos.
  *
  * Es lo que no ve el compilador. Un service que inyecta otro de un módulo que
- * no se importa compila igual, y revienta al arrancar en el servidor. Con las
- * rutinas el árbol creció —el guard global usa el token de rutina, el ejecutor
- * usa el corte del agente y los avisos—, y esto lo vigila.
+ * no se importa compila igual, y revienta al arrancar en el servidor.
  *
  * Con un entorno ficticio y sin red: solo se construyen los providers, no se
  * arranca la aplicación ni se llama a nada.
@@ -25,8 +23,8 @@ describe('Arranque', () => {
     const { AppModule } = await import('../src/app.module.js');
     const modulo = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
-    const { EjecutorRutinasService } = await import('../src/rutinas/ejecutor/ejecutor.service.js');
-    expect(modulo.get(EjecutorRutinasService)).toBeDefined();
+    const { MotorV3Service } = await import('../src/agente-v3/motor/motor.service.js');
+    expect(modulo.get(MotorV3Service, { strict: false })).toBeDefined();
 
     // Nexo en vivo encuentra los services de los reportes sin importar sus módulos
     const { ModuleRef } = await import('@nestjs/core');

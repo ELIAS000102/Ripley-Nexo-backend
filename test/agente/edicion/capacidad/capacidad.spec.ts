@@ -348,14 +348,14 @@ describe('Edición del agente: cuándo se niega', () => {
  * Lo que de verdad llega al service después de pasar por la validación.
  *
  * Los tests de arriba construyen el DTO a mano, y por ahí se coló un fallo que
- * llegó a producción: n8n manda **todos** los campos, rellenos o no, así que
+ * llegó a producción: el cuerpo traía **todos** los campos, rellenos o no, así que
  * "solo desactiva el día" viajaba con `asignado: ''`. El `@Type(() => Number)`
  * corría antes del `@Transform` y lo convertía en `Number('') === 0`; el
  * service recibía un cero indistinguible de uno pedido a propósito y **borraba
  * la capacidad asignada del día**.
  *
- * Por eso esta tanda pasa por el pipe de verdad, con los cuerpos tal como los
- * arma n8n.
+ * Por eso esta tanda pasa por el pipe de verdad, con los campos sin usar
+ * vacíos.
  */
 describe('Edición del agente: lo que llega tras validar', () => {
   const pipe = new ValidationPipe({ whitelist: true, transform: true });
@@ -367,8 +367,8 @@ describe('Edición del agente: lo que llega tras validar', () => {
 
   const validar = (cuerpo: Record<string, unknown>) => pipe.transform(cuerpo, meta) as Promise<EditarCapacidadDto>;
 
-  /** Un cuerpo como el que arma n8n: todos los campos, vacíos los que no usó */
-  const comoN8n = (relleno: Record<string, unknown>) => ({
+  /** Un cuerpo con todos los campos, vacíos los que no usó */
+  const conVacios = (relleno: Record<string, unknown>) => ({
     tipo: 'picking',
     codigo: '20026',
     servicio: '',
@@ -382,27 +382,27 @@ describe('Edición del agente: lo que llega tras validar', () => {
   });
 
   it('desactivar un día NO toca el asignado', async () => {
-    const dto = await validar(comoN8n({ servicio: 'S', activa: 'false' }));
+    const dto = await validar(conVacios({ servicio: 'S', activa: 'false' }));
 
     expect(dto.activa).toBe(false);
     expect(dto.asignado).toBeUndefined();
   });
 
   it('cambiar el asignado NO toca el estado', async () => {
-    const dto = await validar(comoN8n({ servicio: 'S', asignado: '1800' }));
+    const dto = await validar(conVacios({ servicio: 'S', asignado: '1800' }));
 
     expect(dto.asignado).toBe(1800);
     expect(dto.activa).toBeUndefined();
   });
 
   it('un cero pedido a propósito sí es un cero', async () => {
-    const dto = await validar(comoN8n({ servicio: 'S', asignado: '0' }));
+    const dto = await validar(conVacios({ servicio: 'S', asignado: '0' }));
 
     expect(dto.asignado).toBe(0);
   });
 
   it('los textos vacíos llegan como ausentes, no como cadena vacía', async () => {
-    const dto = await validar(comoN8n({ activa: 'true' }));
+    const dto = await validar(conVacios({ activa: 'true' }));
 
     // Un '' es "no lo indiqué", que es lo que hace saltar la regla de "hay
     // varias agendas, elige tú". Que llegue como undefined y no como '' evita
@@ -412,12 +412,12 @@ describe('Edición del agente: lo que llega tras validar', () => {
   });
 
   it('un asignado que no es número se rechaza, no se convierte en NaN', async () => {
-    await expect(validar(comoN8n({ asignado: 'mil ochocientos' }))).rejects.toThrow(BadRequestException);
+    await expect(validar(conVacios({ asignado: 'mil ochocientos' }))).rejects.toThrow(BadRequestException);
   });
 
   it('sigue habiendo tope para el asignado', async () => {
     // Los motivos de un 400 de validación van en el cuerpo, no en el message
-    const motivos = await validar(comoN8n({ asignado: '999999999' })).then(
+    const motivos = await validar(conVacios({ asignado: '999999999' })).then(
       () => [] as string[],
       (e: { response?: { message?: string[] } }) => e.response?.message ?? [],
     );

@@ -3,10 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import type { ModeloElegido } from '../interfaces/agente-v3.interface.js';
 
 /**
- * Gemini, llamado desde el backend (la v3 ya no usa n8n: agente-v3/PLAN.md,
- * 2026-11-13). Devuelve lo mismo que mandaba el nodo de n8n —`{ salida }` o
- * `{ error }`— para que las etapas no cambien: lo que dice el modelo lo siguen
- * leyendo y validando ellas.
+ * Gemini, llamado desde el backend (agente-v3/PLAN.md, 2026-11-13). Devuelve
+ * `{ salida }` o `{ error }`: lo que dice el modelo lo leen y lo validan las
+ * etapas.
  *
  * Los errores se escriben como los de Gemini ("429 RESOURCE_EXHAUSTED", "503
  * UNAVAILABLE") porque de ahí sale la clase del fallo (`claseDeFallo`): una
@@ -53,7 +52,6 @@ export class GeminiService {
     const base = this.config.get<string>('agente.v3.gemini.url') ?? 'https://generativelanguage.googleapis.com/v1beta';
     const timeout = this.config.get<number>('agente.v3.gemini.timeoutMs') ?? 60000;
     const cuerpo = {
-      // La instrucción de sistema va aparte (en n8n iba pegada al mensaje)
       systemInstruction: { parts: [{ text: prompt.sistema }] },
       contents: [{ role: 'user', parts: [{ text: prompt.mensaje }] }],
       generationConfig: {

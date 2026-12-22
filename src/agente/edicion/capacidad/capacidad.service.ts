@@ -31,7 +31,7 @@ import { conListados } from '../../ids/listados.js';
  * Tope de días por llamada.
  *
  * Un mes largo cubre "cierra todo octubre", que es el caso real. Más que eso,
- * con su lectura y su escritura por día, tarda lo suficiente como para que n8n
+ * con su lectura y su escritura por día, tarda lo suficiente como para que se
  * corte la conexión y nadie sepa cuántos días llegaron a cambiarse.
  */
 const MAXIMO_DIAS = 31;

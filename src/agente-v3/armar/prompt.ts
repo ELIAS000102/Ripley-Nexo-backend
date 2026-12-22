@@ -11,8 +11,7 @@ import type { Clasificacion, ContextoTurno } from '../interfaces/agente-v3.inter
  * falta y con qué parámetros. Lo que sabe el código ya va resuelto (el país, los
  * códigos y nombres del mensaje, los servicios con su fase y su origen de stock
  * aprendido, lo que trajo el anterior): el modelo solo elige herramientas y
- * parámetros de listas cerradas, y el backend lo valida (`leerPlan`). El nodo
- * Gemini de n8n no admite esquema: el JSON se pide aquí.
+ * parámetros de listas cerradas, y el backend lo valida (`leerPlan`).
  */
 
 const NOMBRE_PAIS = { PE: 'Perú', CL: 'Chile' } as const;

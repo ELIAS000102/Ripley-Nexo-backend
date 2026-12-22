@@ -255,7 +255,6 @@ export class AgenteV3Service {
 
   async crear(usuario: UsuarioAutenticado, dto: CrearTurnoDto): Promise<SalidaRuta> {
     await this.contexto.comprobarChat(dto.chat_id, usuario.id);
-    if (dto.peticion_id) this.interrupcion.registrar(dto.peticion_id, usuario.id);
 
     const turno = await this.turnos.crear({
       chat_id: dto.chat_id,
@@ -1072,7 +1071,7 @@ export class AgenteV3Service {
     const turno = await this.turnos.obtener(id, usuario.id);
     if (turno.etapa !== 'ejecutar' || turno.estado !== 'en_curso') return this.comoEsta(turno);
 
-    if (this.interrupcion.estaInterrumpida(turno.peticion_id ?? undefined)) {
+    if (this.interrupcion.estaInterrumpida(turno.peticion_id, usuario.id)) {
       return this.terminar(
         usuario,
         turno,
@@ -1245,7 +1244,7 @@ export class AgenteV3Service {
     const hechos = c.aplicacion?.cambios ?? [];
     const pendiente = porAplicar(turno.pasos ?? []).find((p) => !hechos.some((h) => h.n === p.n));
     if (pendiente) {
-      const parar = this.interrupcion.estaInterrumpida(peticionId ?? turno.peticion_id ?? undefined)
+      const parar = this.interrupcion.estaInterrumpida(peticionId ?? turno.peticion_id, usuario.id)
         ? 'Detenido: no apliqué lo que faltaba.'
         : !this.esEditor(usuario)
           ? 'El modo editor se apagó: no apliqué lo que faltaba.'
@@ -1319,7 +1318,6 @@ export class AgenteV3Service {
     }
     if (!pasos.length)
       throw new Error(`No hay nada que volver atrás${sin.length ? `: ${sin.join('; ')}` : ' (no cambió nada)'}.`);
-    if (peticionId) this.interrupcion.registrar(peticionId, usuario.id);
     const turno = await this.turnos.crear({
       chat_id: original.chat_id,
       usuario_id: usuario.id,

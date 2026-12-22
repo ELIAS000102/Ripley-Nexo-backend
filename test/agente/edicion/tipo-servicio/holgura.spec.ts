@@ -181,7 +181,7 @@ describe('Lo que el DTO no deja pasar', () => {
     expect(await validar({ diasHolgura: 1.5 })).toContain('diasHolgura');
   });
 
-  it('pero el vacío que manda n8n no es un error: es "no lo indico"', async () => {
+  it('pero un vacío no es un error: es "no lo indico"', async () => {
     expect(await validar({ diasHolgura: '', maxOcurrencia: '', activo: 'false' })).toBeNull();
   });
 

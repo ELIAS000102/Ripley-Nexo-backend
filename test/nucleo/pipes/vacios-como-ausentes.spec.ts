@@ -3,21 +3,32 @@
 // demás specs lo arrastra Nest, porque importan un service.
 import 'reflect-metadata';
 import { ArgumentMetadata } from '@nestjs/common';
-import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
+import { plainToInstance, Type } from 'class-transformer';
+import { IsInt, IsOptional, IsString, Min, validate } from 'class-validator';
 import { describe, expect, it } from 'vitest';
-import { EjecutarAtajoDto } from '../../../src/configuracion/atajos/dto/atajos.dto.js';
 import { VaciosComoAusentesPipe } from '../../../src/nucleo/pipes/vacios-como-ausentes.pipe.js';
 
 /**
  * Un campo vacío es un campo que nadie rellenó.
  *
  * Lo que se fija aquí es la regla y su alcance: vale para el query **y para el
- * cuerpo**, y no entra en lo anidado. El caso que lo motivó llegaba de n8n:
+ * cuerpo**, y no entra en lo anidado. El caso que lo motivó:
  * `{"nombre": "Paquetería Lima", "soloPrimeras": ""}` respondía 400 con
  * *"soloPrimeras must not be less than 1"*, porque `@Type(() => Number)`
  * convertía el vacío en 0.
  */
+
+/** Un cuerpo con un número opcional, como el del caso */
+class CuerpoDto {
+  @IsString()
+  nombre: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  soloPrimeras?: number;
+}
 
 const pipe = new VaciosComoAusentesPipe();
 
@@ -74,10 +85,10 @@ describe('Lo que no toca', () => {
   });
 });
 
-describe('El 400 que se vio en n8n', () => {
+describe('El 400 de un número opcional vacío', () => {
   /** Lo que haría el ValidationPipe después de este */
   const validarComoNest = async (cuerpo: unknown) => {
-    const dto = plainToInstance(EjecutarAtajoDto, cuerpo);
+    const dto = plainToInstance(CuerpoDto, cuerpo);
     const fallos = await validate(dto as object);
 
     return fallos.flatMap((f) => Object.values(f.constraints ?? {}));
@@ -102,7 +113,7 @@ describe('El 400 que se vio en n8n', () => {
     const limpio = pipe.transform({ nombre: 'Paquetería Lima', soloPrimeras: '2' }, como('body'));
 
     expect(await validarComoNest(limpio)).toEqual([]);
-    expect(plainToInstance(EjecutarAtajoDto, limpio).soloPrimeras).toBe(2);
+    expect(plainToInstance(CuerpoDto, limpio).soloPrimeras).toBe(2);
   });
 
   it('un soloPrimeras imposible sigue rechazándose: el pipe no tapa nada', async () => {

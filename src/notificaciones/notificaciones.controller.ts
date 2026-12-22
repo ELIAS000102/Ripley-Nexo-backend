@@ -3,10 +3,7 @@ import { Usuario } from '../seguridad/sesion/decorators/usuario.decorator.js';
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import { NotificacionesService } from './notificaciones.service.js';
 
-/**
- * Los avisos de quien pregunta. Silvana no los alcanza: ninguna ruta lleva
- * `@PermitidoAgente()`, y son de la persona, no del chat.
- */
+/** Los avisos de quien pregunta: son de la persona, no del chat */
 @Controller('notificaciones')
 export class NotificacionesController {
   constructor(private readonly avisos: NotificacionesService) {}

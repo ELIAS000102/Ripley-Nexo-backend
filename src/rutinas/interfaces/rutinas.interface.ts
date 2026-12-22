@@ -143,30 +143,3 @@ export interface EjecucionDetalle extends ResumenEjecucion {
   resultado: TareaEjecutada[];
   disparada_por: string | null;
 }
-
-/** Lo que devuelve el flujo de n8n en un paso de una rutina */
-export interface RespuestaAgente {
-  respuesta?: string;
-  motivo?: string | null;
-  seguro?: boolean;
-  /** Solo lo trae el flujo que entiende las rutinas */
-  rutina?: {
-    /** El tipo del plan: "pasos", "libre", "faltan", "aclarar"… */
-    tipo?: string;
-    faltan?: string[];
-    descartados?: string[];
-    /** Las herramientas que llamó, según el flujo */
-    herramientas?: string[];
-    /** Un agente contestó sin hacer sus llamadas, o le faltaron después del reintento */
-    sinTerminar?: boolean;
-    /** Lo que quedó sin llamar: los códigos, o el nombre de la herramienta */
-    faltaron?: string[];
-    error?: boolean;
-    /** Con `error`: qué reventó, según el flujo ("saturado", "cuota", "tiempo"…) */
-    motivo?: string;
-    /** Qué IA armó el plan: "principal", "respaldo", o ninguna (un atajo directo) */
-    planificador?: string | null;
-    /** Con el tipo "sinPlan": por qué no hubo plan ("no respondió, ni la de respaldo (…)") */
-    fallaIA?: string | null;
-  } | null;
-}

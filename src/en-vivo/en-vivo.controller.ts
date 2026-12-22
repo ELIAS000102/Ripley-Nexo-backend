@@ -13,8 +13,7 @@ export const LATIDO_MS = 25_000;
 export const DURACION_MS = 20 * 60_000;
 
 /**
- * Nexo en vivo. Silvana no lo alcanza: no lleva `@PermitidoAgente()`, y es
- * del panel, no del chat.
+ * Nexo en vivo: es del panel, no del chat.
  */
 @Controller('en-vivo')
 export class EnVivoController {

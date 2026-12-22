@@ -3,7 +3,6 @@ import { DespachoModule } from '../agendas/despacho/despacho.module.js';
 import { PickingModule } from '../agendas/picking/picking.module.js';
 import { RecepcionModule } from '../agendas/recepcion/recepcion.module.js';
 import { TransferenciaAgendasModule } from '../agendas/transferencia/transferencia-agendas.module.js';
-import { AuthModule } from '../seguridad/sesion/auth.module.js';
 import { OplMasivoModule } from '../configuracion/tipo-servicio/opl-masivo/opl-masivo.module.js';
 import { OplModule } from '../configuracion/tipo-servicio/opl/opl.module.js';
 import { TransfModule } from '../configuracion/transf-suc/transf.module.js';
@@ -12,7 +11,6 @@ import { SimulacionModule } from '../simulacion/simulacion.module.js';
 import { ContextoAgenteService } from './contexto.service.js';
 import { AlmacenesAgenteService } from './almacenes.service.js';
 
-import { ConsultasAgenteController } from './consultas/consultas.controller.js';
 import { BusquedaMasivaAgenteService } from './consultas/busqueda-masiva/busqueda-masiva.service.js';
 import { CapacidadAgenteService } from './consultas/capacidad/capacidad.service.js';
 import { CapacidadTransferenciaAgenteService } from './consultas/capacidad-transferencia/capacidad-transferencia.service.js';
@@ -24,7 +22,6 @@ import { TransferenciaAgenteService } from './consultas/transferencia/transferen
 import { ConsultasConIdsService } from './ids/consultas-con-ids.service.js';
 import { IdsRipleyService } from './ids/ids-ripley.service.js';
 
-import { EdicionAgenteController } from './edicion/edicion.controller.js';
 import { EditarCapacidadAgenteService } from './edicion/capacidad/capacidad.service.js';
 import { EditarCdAgenteService } from './edicion/cd/cd.service.js';
 import { ReasignarCapacidadAgenteService } from './edicion/reasignar/reasignar.service.js';
@@ -36,31 +33,22 @@ import { ModoAgenteController } from '../seguridad/agente/modo.controller.js';
 import { ModoAgenteService } from '../seguridad/agente/modo.service.js';
 import { InterrupcionAgenteController } from '../seguridad/agente/interrupcion.controller.js';
 import { InterrupcionAgenteService } from '../seguridad/agente/interrupcion.service.js';
-import { SinRastroInterceptor } from '../seguridad/agente/sin-rastro.interceptor.js';
 
 /**
- * Feature del agente de IA.
+ * Lo que el agente de IA puede consultar y cambiar.
  *
- * Está partido en tres por lo que hace cada parte, que es también lo que decide
- * cuánto cuidado merece cada una:
+ * - `consultas/` — lee y resume.
+ * - `edicion/` — lo que puede cambiar, cada cosa con sus reglas.
+ * - `seguridad/agente/` — el modo editor y el botón "Detener".
  *
- * - `consultas/` — lee y resume. Es la mayor parte y la inofensiva.
- * - `edicion/` — las cuatro cosas que puede cambiar, cada una con sus reglas.
- * - `seguridad/` — quién puede hacer qué, y qué no puede salir de aquí.
+ * **Las consultas y los cambios no tienen rutas**: los llaman la v3 del agente
+ * (`agente-v3/`) y los atajos, en el mismo proceso. Las rutas que había eran las
+ * herramientas del flujo de n8n, que se retiró el 2026-12-22. De aquí solo
+ * salen al panel el modo editor y "Detener".
  *
- * Importa los módulos de negocio para reutilizar sus services. Ese es el punto
- * de todo el diseño: la lógica de cómo se habla con Ripley vive en un solo
- * sitio, y aquí solo se encadena y se resume para un consumidor —un modelo de
- * lenguaje— que paga por token y se equivoca arrastrando identificadores.
- *
- * AuthModule entra por PerfilService, que es de donde sale el nombre del usuario
- * que acompaña a cada respuesta.
- *
- * `ModoAgenteService` e `InterrupcionAgenteService` se exportan porque quien
- * los consulta es el AgenteGuard, que se registra como guard global en
- * AppModule y por tanto se resuelve fuera de este módulo. Deciden si una
- * petición del agente pasa, así que hay un solo ejemplar de cada uno para toda
- * la aplicación.
+ * Importa los módulos de negocio para reutilizar sus services: la lógica de
+ * cómo se habla con Ripley vive en un solo sitio, y aquí solo se encadena y se
+ * resume.
  */
 @Module({
   imports: [
@@ -73,13 +61,11 @@ import { SinRastroInterceptor } from '../seguridad/agente/sin-rastro.interceptor
     OplModule,
     OplMasivoModule,
     SimulacionModule,
-    AuthModule,
   ],
-  controllers: [ConsultasAgenteController, EdicionAgenteController, ModoAgenteController, InterrupcionAgenteController],
+  controllers: [ModoAgenteController, InterrupcionAgenteController],
   providers: [
     ContextoAgenteService,
     AlmacenesAgenteService,
-    SinRastroInterceptor,
 
     // Consultas
     CapacidadAgenteService,
@@ -108,10 +94,9 @@ import { SinRastroInterceptor } from '../seguridad/agente/sin-rastro.interceptor
     InterrupcionAgenteService,
   ],
   /*
-   * Además del modo, se exportan los services que ejecutan una operación.
-   * Los usa el módulo de atajos: son los únicos que reciben códigos
-   * visibles y resuelven la cadena de catálogos por dentro, que es lo que una
-   * atajo guardado puede guardar.
+   * Los services que ejecutan una operación los usan la v3 y el módulo de
+   * atajos: reciben códigos visibles y resuelven la cadena de catálogos por
+   * dentro, que es lo que un atajo puede guardar.
    */
   exports: [
     ModoAgenteService,

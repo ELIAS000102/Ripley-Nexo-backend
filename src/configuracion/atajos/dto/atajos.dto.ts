@@ -5,13 +5,10 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
-  IsInt,
   IsObject,
   IsOptional,
   IsString,
-  Max,
   MaxLength,
-  Min,
   MinLength,
   ValidateNested,
 } from 'class-validator';
@@ -152,30 +149,4 @@ export class ListarAtajosDto {
   @IsBoolean()
   @Type(() => Boolean)
   incluirInactivas?: boolean;
-}
-
-/**
- * Ejecutar por nombre.
- *
- * Es como se la pide el agente: en el chat se dice "ejecuta la simulación SE",
- * no un identificador que nadie conoce.
- */
-export class EjecutarAtajoDto {
-  @IsString()
-  @MinLength(2)
-  @MaxLength(80)
-  nombre: string;
-
-  /**
-   * Cuántos ítems ejecutar por bloque, como máximo.
-   *
-   * Para probar un atajo largo sin esperarlo entero: "ejecuta la
-   * Simulación SE pero solo las dos primeras tiendas".
-   */
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(ITEMS_MAXIMOS)
-  soloPrimeras?: number;
 }

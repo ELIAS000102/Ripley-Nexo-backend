@@ -1,17 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import {
-  IsArray,
-  IsBoolean,
-  IsIn,
-  IsInt,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  Matches,
-  Max,
-  MaxLength,
-  Min,
-} from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
 import { PaisDto } from '../../nucleo/dto/pais.dto.js';
 
 /**
@@ -339,52 +327,4 @@ export class BuscarMasivoDto extends PaisDto {
   @Transform(({ value }) => value === 'true' || value === true)
   @IsBoolean()
   soloActivas?: boolean = false;
-}
-
-// ───────────────────────── Interpretar un mensaje ─────────────────────────
-
-/**
- * Lo que manda el flujo de n8n antes de clasificar un mensaje.
- *
- * El país NO tiene valor por defecto, a diferencia del resto de consultas: aquí
- * importa distinguir "no lo dijo" de "dijo Perú", y es la interpretación quien
- * lo decide.
- */
-export class InterpretarDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(4000)
-  pregunta: string;
-
-  @IsOptional()
-  @IsString()
-  @IsIn(['PE', 'CL'])
-  pais?: string;
-
-  /**
-   * Los atajos guardados, con su descripción, para reconocerlos por su nombre
-   * o su apodo, y con los tipos de sus bloques para saber de qué tema son (el
-   * filtro previo de los que pueden servir). Los manda el flujo, que ya los
-   * lee: así esta ruta no depende del módulo de atajos, que depende de este.
-   */
-  @IsOptional()
-  @IsArray()
-  atajos?: Array<{ nombre?: unknown; descripcion?: unknown; tipos?: unknown }>;
-
-  /**
-   * El id que el panel le puso a este mensaje, y el de la ejecución de n8n que
-   * lo atiende. Con los dos, "Detener" sabe qué ejecución parar. Vacíos se
-   * ignoran: n8n manda la expresión aunque el panel sea antiguo y no lo envíe.
-   */
-  @IsOptional()
-  @Transform(({ value }) => (value === '' ? undefined : value))
-  @IsString()
-  @Matches(/^[A-Za-z0-9-]{8,64}$/, { message: 'peticion no es un id de petición válido' })
-  peticion?: string;
-
-  @IsOptional()
-  @Transform(({ value }) => (value === '' ? undefined : String(value)))
-  @IsString()
-  @Matches(/^\d{1,20}$/, { message: 'ejecucion no es un id de ejecución de n8n' })
-  ejecucion?: string;
 }

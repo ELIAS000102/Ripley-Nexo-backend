@@ -6,7 +6,7 @@ import { MotorV3Service, type EventoV3 } from '../../src/agente-v3/motor/motor.s
 import { esRespuesta } from '../../src/agente-v3/preguntas.js';
 
 /**
- * Fase B (2026-11-13): las rutas del panel sin n8n. Un flujo de eventos en la
+ * Fase B (2026-11-13): las rutas del panel. Un flujo de eventos en la
  * misma petición, y lo que pasa con una pregunta pendiente cuando llega otro
  * mensaje (decisión del usuario: espera hasta el siguiente mensaje).
  */

@@ -1,14 +1,13 @@
-import { Body, Controller, Logger, Param, ParseUUIDPipe, Post, Res, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Logger, Param, ParseUUIDPipe, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { SinMarcaSimulacro } from '../../auditoria/simulacro.interceptor.js';
 import { Usuario } from '../../seguridad/sesion/decorators/usuario.decorator.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
-import { SinRastroInterceptor } from '../../seguridad/agente/sin-rastro.interceptor.js';
 import { ContestarDto, CrearTurnoDto, DeshacerDto } from '../dto/turnos.dto.js';
 import { MotorV3Service, type EventoV3 } from './motor.service.js';
 
 /**
- * Las rutas del panel para la v3, sin n8n (agente-v3/PLAN.md, 2026-11-13).
+ * Las rutas del chat para el panel (agente-v3/PLAN.md, 2026-11-13).
  *
  * Contestan con un FLUJO en la misma petición: una línea JSON por evento
  * (`application/x-ndjson`), según pasa — el turno, cada etapa que piensa un
@@ -19,7 +18,6 @@ import { MotorV3Service, type EventoV3 } from './motor.service.js';
  * Si el panel se va a mitad (recarga, cierra), el turno sigue hasta el final
  * igualmente y queda en la memoria del chat; "Detener" lo corta de verdad.
  */
-@UseInterceptors(SinRastroInterceptor)
 @Controller('agente/v3')
 export class MensajesV3Controller {
   private readonly logger = new Logger(MensajesV3Controller.name);

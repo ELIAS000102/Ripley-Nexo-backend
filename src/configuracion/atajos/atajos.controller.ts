@@ -2,10 +2,9 @@ import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/
 import { Auditar } from '../../auditoria/decorators/auditar.decorator.js';
 import { Usuario } from '../../seguridad/sesion/decorators/usuario.decorator.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
-import { PermitidoAgente } from '../../seguridad/agente/permitido-agente.decorator.js';
 import { EjecutorAtajoService } from './ejecutor.service.js';
 import { AtajosService } from './atajos.service.js';
-import { CrearAtajoDto, EditarAtajoDto, EjecutarAtajoDto, ListarAtajosDto } from './dto/atajos.dto.js';
+import { CrearAtajoDto, EditarAtajoDto, ListarAtajosDto } from './dto/atajos.dto.js';
 
 /**
  * Atajos: tandas de consulta con sus datos ya puestos.
@@ -20,7 +19,6 @@ import { CrearAtajoDto, EditarAtajoDto, EjecutarAtajoDto, ListarAtajosDto } from
  * códigos. Guardado aquí, preguntar por el BT Lima funciona sin que esos cinco
  * códigos estén escritos en el prompt ni en el código.
  */
-// La ruta de antes sigue respondiendo mientras el flujo de n8n no se reimporte
 @Controller('configuracion/atajos')
 export class AtajosController {
   constructor(
@@ -28,41 +26,10 @@ export class AtajosController {
     private readonly ejecutor: EjecutorAtajoService,
   ) {}
 
-  /**
-   * GET .../atajos?incluirInactivas=true
-   *
-   * El agente la alcanza porque **ejecuta por nombre**, y sin poder leer los
-   * nombres no tiene cómo saber cuáles hay: la alternativa era que adivinara o
-   * que la persona los recordara de memoria. Solo lee, y no hay nada que
-   * esconder en ella —nombres, notas y los tipos de cada bloque—.
-   */
-  @PermitidoAgente()
+  /** GET .../atajos?incluirInactivas=true */
   @Get()
   async listar(@Query() query: ListarAtajosDto) {
     return this.atajos.listar(query);
-  }
-
-  /**
-   * POST .../atajos/ejecutar   — la que usa el agente
-   *
-   * Por **nombre**, que es como se la pide en el chat: "ejecuta la simulación
-   * SE". No puede crear ni cambiar ninguna, solo disparar las que ya existen.
-   *
-   * Va declarada antes de `:id` a propósito: si no, Nest leería "ejecutar"
-   * como un identificador.
-   *
-   * Lleva `@PermitidoAgente()` y no `@PermitidoAgenteEditor()` porque una
-   * atajo **solo consulta**: es el vocabulario de la operación, no
-   * una macro de cambios. Hubo un rato en que podía llevar bloques de edición y
-   * el permiso dependía del contenido; se quitó, y con ello la comprobación.
-   */
-  @Auditar('atajo.ejecutar')
-  @PermitidoAgente()
-  @Post('ejecutar')
-  async ejecutarPorNombre(@Usuario() usuario: UsuarioAutenticado, @Body() body: EjecutarAtajoDto) {
-    const atajo = await this.atajos.porNombre(body.nombre);
-
-    return this.ejecutor.ejecutar(usuario, atajo, body.soloPrimeras);
   }
 
   /** GET .../atajos/{id} */

@@ -168,7 +168,7 @@ function armarServicio(contexto: ContextoTurno, { simulacro = true, capacidadDat
     {} as never,
     {} as never,
   );
-  const interrupcion = { registrar: vi.fn(), estaInterrumpida: vi.fn(() => false) };
+  const interrupcion = { estaInterrumpida: vi.fn(() => false) };
   const aprendizaje = {
     sabido: vi.fn(async () => ['- servicio SG: {"fase":"F3"}']),
     fases: vi.fn(async () => ['- F2 (Fase 2): Se pickea en el CD o almacén, se transfiere…']),

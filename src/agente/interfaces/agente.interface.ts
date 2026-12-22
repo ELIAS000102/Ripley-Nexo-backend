@@ -7,38 +7,12 @@
  * aritmética hecha —un modelo de lenguaje se equivoca calculando porcentajes—.
  */
 
-/** Quién pregunta y desde cuándo. Va en la cabecera de toda respuesta. */
 /**
- * La cabecera que acompaña a toda respuesta del agente.
- *
- * **Solo el país**, y no por escatimar: el nombre de quien pregunta y la fecha
- * de hoy ya viajan en el prompt de sistema, puestos por el flujo desde el
- * cuerpo del webhook. Repetirlos en cada respuesta de cada herramienta era
- * mandar el mismo dato dos veces —y una tercera, y una cuarta, porque la
- * respuesta se queda en la memoria de la conversación durante doce turnos—.
- *
- * El país sí va: es lo que el modelo no tiene de otro sitio, y confirma cuál se
- * usó cuando no se indicó ninguno.
+ * La cabecera que acompaña a toda respuesta del agente: **solo el país**, que
+ * confirma cuál se usó cuando no se indicó ninguno.
  */
 export interface ContextoAgente {
   pais: string;
-}
-
-/**
- * Quién pregunta, para la ruta que existe justamente para eso.
- *
- * No viaja en las demás respuestas. Van solo datos no sensibles: ni el correo
- * ni el id salen de aquí, porque acabarían en el prompt de un proveedor externo
- * sin aportar nada.
- */
-export interface ContextoUsuarioAgente extends ContextoAgente {
-  usuario: {
-    nombre: string;
-    rol: string;
-    tienda: string | null;
-  };
-  /** Hoy en la zona horaria del país */
-  hoy: string;
 }
 
 // ───────────────────────── Capacidad ─────────────────────────
