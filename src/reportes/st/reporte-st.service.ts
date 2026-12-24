@@ -967,7 +967,7 @@ function eventosDe(codigo: string, eventos: EventoVigente[]): EventoDeTienda[] {
  * RECEPCIÓN: una transferencia va con el evento si su recepción según el evento
  * cae dentro de la vigencia.
  */
-function mallasDeTienda(
+export function mallasDeTienda(
   pais: string,
   codigo: string,
   valle: MallaDeTienda | null,

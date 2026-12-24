@@ -8,6 +8,7 @@ import { TransferenciaAgendasModule } from '../../agendas/transferencia/transfer
 import { PickingModule } from '../../agendas/picking/picking.module.js';
 import { ActualizadorStService } from './actualizador-st.service.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
+import { ConsultaFechasStService } from './consulta-fechas-st.service.js';
 import { DatosStService } from './datos-st.service.js';
 import { ReporteStController } from './reporte-st.controller.js';
 import { ReporteStService } from './reporte-st.service.js';
@@ -30,6 +31,13 @@ import { PickingStService } from './picking-st.service.js';
     PickingModule,
   ],
   controllers: [ReporteStController],
-  providers: [ReporteStService, ConfiguracionStService, DatosStService, ActualizadorStService, PickingStService],
+  providers: [
+    ReporteStService,
+    ConfiguracionStService,
+    DatosStService,
+    ActualizadorStService,
+    PickingStService,
+    ConsultaFechasStService,
+  ],
 })
 export class ReporteStModule {}

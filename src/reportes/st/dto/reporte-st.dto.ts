@@ -1,7 +1,21 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
 import { PaisDto } from '../../../nucleo/dto/pais.dto.js';
 import { DIAS_PICKING_MAXIMOS, SEMANAS_MAXIMAS } from '../configuracion-st.js';
+import { FILAS_MAXIMAS, type BuscarFecha } from '../fechas-malla-st.js';
 
 /*
  * El cuerpo de la configuración no lleva DTO de clase: lo comprueba entero
@@ -57,4 +71,31 @@ export class ListarActualizacionesStDto extends PaisDto {
   @Min(1)
   @Max(200)
   limite?: number;
+}
+
+/** Una fila de la consulta, tal cual se copió del Excel: lo que no se pueda leer vuelve con su motivo */
+export class FilaFechaStDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  codigo?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  fecha?: string;
+}
+
+/** POST /reportes/st/fechas?pais=CL */
+export class ConsultarFechasStDto {
+  /** Qué fecha se quiere saber; en `filas` va la de la otra agenda */
+  @IsIn(['transferencia', 'recepcion'], { message: 'buscar debe ser "transferencia" o "recepcion"' })
+  buscar!: BuscarFecha;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Pega al menos una fila: el código de tienda y la fecha.' })
+  @ArrayMaxSize(FILAS_MAXIMAS, { message: `Como mucho ${FILAS_MAXIMAS} filas por consulta.` })
+  @ValidateNested({ each: true })
+  @Type(() => FilaFechaStDto)
+  filas!: FilaFechaStDto[];
 }

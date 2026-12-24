@@ -22,9 +22,11 @@ import { PaisDto } from '../../nucleo/dto/pais.dto.js';
 import { hoyEnPais } from '../../nucleo/fechas.js';
 import { ActualizadorStService } from './actualizador-st.service.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
+import { ConsultaFechasStService } from './consulta-fechas-st.service.js';
 import { DatosStService } from './datos-st.service.js';
 import { PickingStService } from './picking-st.service.js';
 import {
+  ConsultarFechasStDto,
   GuardarConfiguracionStQueryDto,
   LanzarActualizacionStDto,
   ListarActualizacionesStDto,
@@ -49,6 +51,7 @@ export class ReporteStController {
     private readonly configuracion: ConfiguracionStService,
     private readonly datos: DatosStService,
     private readonly picking: PickingStService,
+    private readonly fechas: ConsultaFechasStService,
   ) {}
 
   /** GET /reportes/st?pais=CL → el último reporte del país (null si nunca se actualizó) */
@@ -99,6 +102,17 @@ export class ReporteStController {
   @Get('actualizaciones/:id')
   async verActualizacion(@Param('id', ParseUUIDPipe) id: string) {
     return this.datos.actualizacion(id);
+  }
+
+  /**
+   * POST /reportes/st/fechas?pais=CL — `{ buscar: 'transferencia', filas: [{ codigo, fecha }] }`:
+   * la fecha de transferencia de cada recepción (o al revés, con `buscar:
+   * 'recepcion'`) según la malla vinculada. Solo calcula: no llama a Ripley.
+   */
+  @Post('fechas')
+  @HttpCode(200)
+  async consultarFechas(@Query() query: PaisDto, @Body() body: ConsultarFechasStDto) {
+    return this.fechas.consultar(query.pais ?? 'PE', body.buscar, body.filas);
   }
 
   /**
