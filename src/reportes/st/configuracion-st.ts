@@ -98,6 +98,9 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
     const g = (gEntrada ?? {}) as Record<string, unknown>;
     const nombre = texto(g.nombre, 80);
     const donde = `Grupo ${gi + 1}${nombre ? ` (${nombre})` : ''}`;
+    const suLeadtime = texto(g.grupoLeadtimeId, 60);
+    if (suLeadtime && !UUID.test(suLeadtime))
+      errores.push(`${donde}: su grupo de Lead time no es válido, elígelo de la lista.`);
     if (!nombre) errores.push(`${donde}: falta el nombre.`);
     else if (nombres.has(plano(nombre))) errores.push(`El grupo "${nombre}" está dos veces.`);
     nombres.add(plano(nombre));
@@ -130,7 +133,7 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
       else enGrupo.set(tienda.codigo, nombre);
       tiendas.push(tienda);
     }
-    grupos.push({ nombre, tiendas });
+    grupos.push({ nombre, ...(suLeadtime ? { grupoLeadtimeId: suLeadtime } : {}), tiendas });
   }
   if (grupos.length > GRUPOS_MAXIMOS) errores.push(`Son demasiados grupos: el máximo es ${GRUPOS_MAXIMOS}.`);
   if (enGrupo.size > TIENDAS_MAXIMAS) errores.push(`Son demasiadas tiendas: el máximo es ${TIENDAS_MAXIMAS}.`);
@@ -213,6 +216,30 @@ export function normalizarConfiguracionSt(entrada: unknown): { configuracion: Co
     },
     errores,
   };
+}
+
+/* ───────── El Lead time de cada grupo de tiendas ───────── */
+
+/** Un grupo de Lead time (null: sin vincular) y los grupos de tiendas que lo usan */
+export interface VinculoLeadtime {
+  id: string | null;
+  grupos: string[];
+}
+
+/**
+ * Los grupos de Lead time que hacen falta, cada uno una vez: el de cada grupo
+ * de tiendas o, si no tiene, el general (2026-12-24: Chile usa uno para todas;
+ * Perú, uno para Lima y otro para provincia).
+ */
+export function vinculosDeLeadtime(c: Pick<ConfiguracionSt, 'grupoLeadtimeId' | 'grupos'>): VinculoLeadtime[] {
+  const vinculos = new Map<string | null, string[]>();
+  for (const g of c.grupos) {
+    if (!g.tiendas.length) continue;
+    const id = g.grupoLeadtimeId || c.grupoLeadtimeId || null;
+    vinculos.set(id, [...(vinculos.get(id) ?? []), g.nombre]);
+  }
+  if (!vinculos.size) vinculos.set(c.grupoLeadtimeId || null, []);
+  return [...vinculos].map(([id, grupos]) => ({ id, grupos }));
 }
 
 /* ───────── Las firmas: con qué se buscan los ids de cada cosa ───────── */

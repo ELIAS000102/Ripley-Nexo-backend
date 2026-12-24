@@ -23,6 +23,8 @@ import {
   DIAS_PICKING_POR_DEFECTO,
   NOMBRE_PICKING,
   SEMANAS_POR_DEFECTO,
+  vinculosDeLeadtime,
+  type VinculoLeadtime,
 } from './configuracion-st.js';
 import { DatosStService, type FilaIdsSt } from './datos-st.service.js';
 import type {
@@ -98,6 +100,17 @@ export interface MallasDelPais {
   info: InfoMallaSt;
 }
 
+/** Las mallas de una configuración: una para todas las tiendas, o la de cada grupo de tiendas */
+export interface MallasPorGrupo {
+  vinculos: VinculoLeadtime[];
+  /** Las de cada vínculo, en su orden */
+  todas: MallasDelPais[];
+  /** Las que tocan a un grupo de tiendas */
+  deGrupo: (grupo: string) => MallasDelPais;
+  /** Lo que se dice de ellas en el reporte, junto */
+  info: InfoMallaSt;
+}
+
 /** Lo que hace falta para generar: la configuración, sus semillas de ids y por dónde va */
 export interface PedidoReporteSt {
   pais: string;
@@ -169,11 +182,13 @@ export class ReporteStService {
     const desdeHoy = isoToRipleyDate(hoy);
     const todas = conSt ? c.grupos.flatMap((g) => g.tiendas.map((t) => ({ t, grupo: g.nombre }))) : [];
     const pickings = conPicking ? TABLAS_PICKING.flatMap((tabla) => (c[tabla] ?? []).map((t) => ({ tabla, t }))) : [];
+    const vinculos = conSt ? vinculosDeLeadtime(c) : [];
     const [mallas, guardados, teoricas] = await Promise.all([
-      conSt ? this.mallasDelPais(pais, c.grupoLeadtimeId) : null,
+      conSt ? this.mallasPorGrupo(pais, c) : null,
       this.datos.cargarIds(pais),
-      conSt ? this.fechasDeLeadtime(pais, c.grupoLeadtimeId, venta) : SIN_TEORICAS,
+      Promise.all(vinculos.map((v) => this.fechasDeLeadtime(pais, v.id, venta))),
     ]);
+    const teoricasDe = new Map(vinculos.flatMap((v, i) => v.grupos.map((g) => [g, teoricas[i]] as const)));
     this.logger.log(
       `Reporte ST de ${pais} (${alcance}): ${todas.length} tienda(s) en ${semanas} semana(s) y ${pickings.length} picking(s) en ${diasPicking} día(s), desde ${hoy}`,
     );
@@ -184,7 +199,11 @@ export class ReporteStService {
       alcance === 'todo'
         ? []
         : (anterior?.cobertura.fallidas ?? []).filter((f) => f.agenda !== 'ids' && esDePicking(f) === conSt);
-    if (teoricas.error) fallidas.push({ codigo: '—', agenda: 'leadtime', error: teoricas.error });
+    teoricas.forEach(({ error }, i) => {
+      if (!error) return;
+      const de = vinculos.length > 1 ? `${vinculos[i].grupos.join(', ')}: ` : '';
+      fallidas.push({ codigo: '—', agenda: 'leadtime', error: `${de}${error}` });
+    });
     let caida = false;
     const nuevos: FilaIdsSt[] = [];
     let idsGuardados = 0;
@@ -351,7 +370,8 @@ export class ReporteStService {
         if (tra && typeof tra.dias === 'string')
           fallidas.push({ codigo: t.codigo, agenda: 'transferencia', error: tra.dias });
 
-        const m = mallas!;
+        const m = mallas!.deGrupo(grupo);
+        const teoricasGrupo = teoricasDe.get(grupo) ?? SIN_TEORICAS;
         const mallaTienda = m.valle.get(t.codigo) ?? null;
         const { mallaEn, mallaDeRecepcion, candidatas } = mallasDeTienda(
           pais,
@@ -369,7 +389,13 @@ export class ReporteStService {
           mallaDeRecepcion,
         );
 
-        const teorica = fechaTeorica(t.codigo, teoricas.porCodigo.get(t.codigo), m, c.bloqueos, teoricas.error);
+        const teorica = fechaTeorica(
+          t.codigo,
+          teoricasGrupo.porCodigo.get(t.codigo),
+          m,
+          c.bloqueos,
+          teoricasGrupo.error,
+        );
         const sim = c.simulacion;
         const pedidoSim = {
           almacen: sim?.almacen ?? null,
@@ -778,6 +804,14 @@ export class ReporteStService {
     }
   }
 
+  /** Las mallas de cada grupo de tiendas: la suya o, si no tiene, la general. Cada una se lee una vez */
+  async mallasPorGrupo(pais: string, c: Pick<ConfiguracionSt, 'grupoLeadtimeId' | 'grupos'>): Promise<MallasPorGrupo> {
+    const vinculos = vinculosDeLeadtime(c);
+    const todas = await Promise.all(vinculos.map((v) => this.mallasDelPais(pais, v.id)));
+    const porGrupo = new Map(vinculos.flatMap((v, i) => v.grupos.map((g) => [g, todas[i]] as const)));
+    return { vinculos, todas, deGrupo: (g) => porGrupo.get(g) ?? todas[0], info: unirInfoMallas(vinculos, todas) };
+  }
+
   /**
    * La base vigente del grupo vinculado y sus eventos con su vigencia por tienda.
    * Sin grupo vinculado se usa el primero de matrices del país, y se dice.
@@ -859,6 +893,47 @@ export class ReporteStService {
       };
     }
   }
+}
+
+/**
+ * Lo que se dice de las mallas en el reporte. Con una sola, lo suyo tal cual;
+ * con varias, cada una con sus grupos de tiendas, los eventos de todas y los
+ * avisos diciendo de quién es cada uno.
+ */
+export function unirInfoMallas(vinculos: VinculoLeadtime[], mallas: Pick<MallasDelPais, 'info'>[]): InfoMallaSt {
+  if (mallas.length === 1) return mallas[0].info;
+  const infos = mallas.map((m) => m.info);
+  const grupos = new Map<string, { id: string; nombre: string; de: string[] }>();
+  const eventos = new Map<string, InfoMallaSt['eventos'][number]>();
+  infos.forEach((info, i) => {
+    if (info.grupo) {
+      const g = grupos.get(info.grupo.id) ?? { ...info.grupo, de: [] };
+      g.de.push(...vinculos[i].grupos);
+      grupos.set(g.id, g);
+    }
+    for (const e of info.eventos) {
+      const otro = eventos.get(e.nombre);
+      eventos.set(
+        e.nombre,
+        otro
+          ? {
+              nombre: e.nombre,
+              cargadaEn: e.cargadaEn > otro.cargadaEn ? e.cargadaEn : otro.cargadaEn,
+              tiendas: e.tiendas + otro.tiendas,
+            }
+          : e,
+      );
+    }
+  });
+  const avisos = infos.flatMap((info, i) => (info.aviso ? [`${vinculos[i].grupos.join(', ')}: ${info.aviso}`] : []));
+  return {
+    cargada: infos.every((i) => i.cargada),
+    base: infos[0].base,
+    grupo: infos.find((i) => i.grupo)?.grupo ?? null,
+    ...(grupos.size > 1 ? { grupos: [...grupos.values()] } : {}),
+    eventos: [...eventos.values()],
+    ...(avisos.length ? { aviso: avisos.join(' ') } : {}),
+  };
 }
 
 /**

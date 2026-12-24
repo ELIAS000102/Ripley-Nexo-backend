@@ -74,11 +74,19 @@ export class ConfiguracionStService {
       ids?: unknown;
     };
     const { configuracion, errores } = normalizarConfiguracionSt(cuerpo);
-    if (
-      configuracion.grupoLeadtimeId &&
-      !(await this.gruposDeMatrices(pais)).some((g) => g.id === configuracion.grupoLeadtimeId)
-    )
-      errores.push('El grupo de Lead time no es de este país, no es de matrices o no tiene transferencia y recepción.');
+    // El general y el de cada grupo de tiendas
+    const vinculados = [
+      { id: configuracion.grupoLeadtimeId, donde: '' },
+      ...configuracion.grupos.map((g) => ({ id: g.grupoLeadtimeId, donde: `${g.nombre}: ` })),
+    ].filter((v) => v.id);
+    if (vinculados.length) {
+      const validos = new Set((await this.gruposDeMatrices(pais)).map((g) => g.id));
+      for (const v of vinculados)
+        if (!validos.has(v.id!))
+          errores.push(
+            `${v.donde}${v.donde ? 'el' : 'El'} grupo de Lead time no es de este país, no es de matrices o no tiene transferencia y recepción.`,
+          );
+    }
     if (errores.length) throw new BadRequestException(errores.slice(0, 25).join(' '));
 
     // Con una actualización en curso, el reporte saldría de dos configuraciones distintas
@@ -129,24 +137,33 @@ export class ConfiguracionStService {
     ]);
     const ids = new Map<string, IdsAgendaSt>(semillas);
     for (const [firma, f] of filas) if (f.tipo !== 'simulacion') ids.set(firma, f.ids as IdsAgendaSt);
-    const grupo = grupos.find((g) => g.id === configuracion.grupoLeadtimeId)?.nombre ?? null;
-    return configuracionStAXlsx(configuracion, pais, grupo, ids);
+    return configuracionStAXlsx(configuracion, pais, new Map(grupos.map((g) => [g.id, g.nombre])), ids);
   }
 
   /** Un Excel exportado, leído y comprobado. No guarda nada: devuelve { configuracion, errores } para el editor */
   async importar(pais: string, contenido: Buffer) {
     const leido = await xlsxAConfiguracionSt(contenido);
     const errores = [...leido.errores];
-    let grupoLeadtimeId: string | null = null;
-    if (leido.grupoLeadtime.trim()) {
-      const g = (await this.gruposDeMatrices(pais)).find((x) => plano(x.nombre) === plano(leido.grupoLeadtime));
-      if (g) grupoLeadtimeId = g.id;
-      else
+    const deLeadtime = leido.grupoLeadtime.trim() || leido.grupos.some((g) => g.leadtime.trim());
+    const disponibles = deLeadtime ? await this.gruposDeMatrices(pais) : [];
+    /** En el Excel van por su nombre */
+    const idDe = (nombre: string, donde: string): string | null => {
+      if (!nombre.trim()) return null;
+      const g = disponibles.find((x) => plano(x.nombre) === plano(nombre));
+      if (!g)
         errores.push(
-          `General: no hay ningún grupo de Lead time de matrices (con transferencia y recepción) llamado "${leido.grupoLeadtime}" en ${pais}.`,
+          `${donde}: no hay ningún grupo de Lead time de matrices (con transferencia y recepción) llamado "${nombre}" en ${pais}.`,
         );
-    }
-    const { configuracion, errores: deNormalizar } = normalizarConfiguracionSt({ ...leido.entrada, grupoLeadtimeId });
+      return g?.id ?? null;
+    };
+    const { configuracion, errores: deNormalizar } = normalizarConfiguracionSt({
+      ...leido.entrada,
+      grupoLeadtimeId: idDe(leido.grupoLeadtime, 'General'),
+      grupos: leido.grupos.map(({ leadtime, ...g }) => ({
+        ...g,
+        grupoLeadtimeId: idDe(leadtime, `Grupos, ${g.nombre}`),
+      })),
+    });
     return { configuracion, errores: [...errores, ...deNormalizar].slice(0, 50) };
   }
 

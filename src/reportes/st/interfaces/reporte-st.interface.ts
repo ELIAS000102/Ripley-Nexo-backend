@@ -34,6 +34,8 @@ export interface TiendaCfgSt {
 
 export interface GrupoCfgSt {
   nombre: string;
+  /** Su propio grupo de Lead time (Lima y provincia, en Perú). Sin él, el general */
+  grupoLeadtimeId?: string | null;
   tiendas: TiendaCfgSt[];
 }
 
@@ -73,7 +75,10 @@ export interface BloqueoSt {
  */
 export interface ConfiguracionSt {
   version: 4;
-  /** El grupo de Lead time (de matrices) que da la malla y la fecha teórica */
+  /**
+   * El grupo de Lead time (de matrices) que da la malla y la fecha teórica de
+   * todas las tiendas, salvo las de un grupo que tenga el suyo
+   */
   grupoLeadtimeId: string | null;
   /**
    * La hora de corte del ST (HH:MM, en la hora del país): pasada, la fecha
@@ -261,8 +266,10 @@ export interface InfoMallaSt {
   cargada: boolean;
   /** Cómo se llama la base en el país: "Valle" en CL, "Regular" en PE */
   base: string;
-  /** El grupo de Lead time vinculado, o null */
+  /** El grupo de Lead time vinculado, o null. Con varios, el del primer grupo de tiendas */
   grupo: { id: string; nombre: string } | null;
+  /** Solo si los grupos de tiendas usan varios: cada uno, y de qué grupos de tiendas es */
+  grupos?: Array<{ id: string; nombre: string; de: string[] }>;
   archivo?: string | null;
   cargadaEn?: string;
   aviso?: string;

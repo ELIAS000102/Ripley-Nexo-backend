@@ -22,6 +22,8 @@ export interface FilaFechaSt {
   tienda: string | null;
   /** La fecha que se dio, ya leída */
   dada: string | null;
+  /** Con qué grupo de Lead time se calculó */
+  leadtime: string | null;
   resultado: FechaPorMalla | null;
   bloqueo: BloqueoDeRecepcion | null;
   error: string | null;
@@ -53,12 +55,23 @@ export class ConsultaFechasStService {
     hoy = hoyEnPais(pais),
   ): Promise<ConsultaFechasSt> {
     const { configuracion } = await this.configuracion.actual(pais);
-    const mallas = await this.reporte.mallasDelPais(pais, configuracion.grupoLeadtimeId);
+    const mallas = await this.reporte.mallasPorGrupo(pais, configuracion);
     // Sin ninguna matriz, todas las filas darían el mismo error: se dice una vez
-    if (!mallas.valle.size && !mallas.eventos.length)
+    if (mallas.todas.every((m) => !m.valle.size && !m.eventos.length))
       throw new BadRequestException(mallas.info.aviso ?? `No hay ninguna malla cargada en ${pais}.`);
 
-    const nombres = new Map(configuracion.grupos.flatMap((g) => g.tiendas.map((t) => [t.codigo, t.nombre] as const)));
+    const delReporte = new Map(
+      configuracion.grupos.flatMap((g) =>
+        g.tiendas.map((t) => [t.codigo, { nombre: t.nombre, grupo: g.nombre }] as const),
+      ),
+    );
+    /** La malla de una tienda: la de su grupo; si no está en el reporte, la primera vinculada que la tenga */
+    const mallasDe = (codigo: string) => {
+      const suya = delReporte.get(codigo);
+      if (suya) return mallas.deGrupo(suya.grupo);
+      return mallas.todas.find((m) => m.valle.has(codigo) || m.eventos.some((e) => e.porCodigo.has(codigo))) ?? null;
+    };
+    const vinculadas = (mallas.info.grupos ?? []).map((g) => `"${g.nombre}"`).join(', ');
     const orden = ordenDeFechas(filas.map((f) => f.fecha ?? ''));
 
     const responder = (f: { codigo?: string; fecha?: string }): FilaFechaSt => {
@@ -66,20 +79,28 @@ export class ConsultaFechasStService {
       const fecha = (f.fecha ?? '').trim();
       const codigo = leerCodigoTienda(escrito);
       const dada = fecha ? leerFecha(fecha, orden, hoy) : null;
-      const fila = { codigo: codigo ?? escrito, tienda: null, dada, resultado: null, bloqueo: null };
+      const fila = { codigo: codigo ?? escrito, tienda: null, dada, leadtime: null, resultado: null, bloqueo: null };
       if (!codigo)
         return {
           ...fila,
           error: escrito ? 'No es un código de tienda (de 3 a 6 cifras).' : 'Falta el código de tienda.',
         };
 
-      const valle = mallas.valle.get(codigo) ?? null;
-      const deTienda = mallasDeTienda(pais, codigo, valle, mallas.eventos, 'auto');
-      const conNombre = { ...fila, tienda: nombres.get(codigo) ?? deTienda.candidatas[0]?.tienda.tienda ?? null };
+      const hallada = mallasDe(codigo);
+      const m = hallada ?? mallas.todas[0];
+      const deTienda = mallasDeTienda(pais, codigo, m.valle.get(codigo) ?? null, m.eventos, 'auto');
+      const conNombre = {
+        ...fila,
+        tienda: delReporte.get(codigo)?.nombre ?? deTienda.candidatas[0]?.tienda.tienda ?? null,
+        leadtime: hallada?.info.grupo?.nombre ?? null,
+      };
       if (!deTienda.candidatas.length)
         return {
           ...conNombre,
-          error: `La tienda no está en la malla "${mallas.info.grupo?.nombre ?? mallas.info.base}".`,
+          error:
+            !hallada && vinculadas
+              ? `La tienda no está en ninguna de las mallas vinculadas (${vinculadas}).`
+              : `La tienda no está en la malla "${m.info.grupo?.nombre ?? m.info.base}".`,
         };
       if (!dada)
         return { ...conNombre, error: fecha ? `"${fecha}" no es una fecha: usa día/mes/año.` : 'Falta la fecha.' };

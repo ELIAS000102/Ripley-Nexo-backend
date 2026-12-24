@@ -22,11 +22,12 @@ import {
   firmaSimulacion,
   firmaTransferencia,
   normalizarConfiguracionSt,
+  vinculosDeLeadtime,
 } from '../../../src/reportes/st/configuracion-st.js';
 import { configuracionStAXlsx, xlsxAConfiguracionSt } from '../../../src/reportes/st/configuracion-st-xlsx.js';
 import { DatosStService, type FilaIdsSt } from '../../../src/reportes/st/datos-st.service.js';
 import { diaDeVenta, horaEnPais } from '../../../src/nucleo/fechas.js';
-import { idsElegidos, resumenIds } from '../../../src/reportes/st/configuracion-st.service.js';
+import { ConfiguracionStService, idsElegidos, resumenIds } from '../../../src/reportes/st/configuracion-st.service.js';
 import { fechaTeorica } from '../../../src/reportes/st/reporte-st.service.js';
 import {
   aplicarBloqueos,
@@ -373,21 +374,35 @@ describe('La configuración, con códigos y nombres como el G12', () => {
       bloqueos: [{ codigo: '10096', tipo: 'feriado', desde: '2026-12-08', hasta: '2026-12-08', nota: 'Inmaculada' }],
       grupos: [
         { nombre: 'RM', tiendas: [tiendaCfg('10002', { region: '', distrito: '' })] },
-        { nombre: 'Sur', tiendas: [tiendaCfg('10096', { provincia: 'Magallanes' })] },
+        // Sur usa su propio grupo de Lead time; RM, el general
+        {
+          nombre: 'Sur',
+          grupoLeadtimeId: 'a0000000-0000-4000-8000-000000000002',
+          tiendas: [tiendaCfg('10096', { provincia: 'Magallanes' })],
+        },
       ],
       pickingRt: [{ grupo: 'RM', codigo: '10002', nombre: 'Tienda 10002', agenda: 'Tienda 10002' }],
       pickingDt: [],
     };
+    const LEADTIMES = new Map([
+      ['a0000000-0000-4000-8000-000000000001', 'Matriz ST'],
+      ['a0000000-0000-4000-8000-000000000002', 'Matriz provincia'],
+    ]);
     const ids = new Map([
       [firmaRecepcion(c.grupos[0].tiendas[0]), { scheduleId: 'r-1', capacityId: 'cr-1', nombre: 'x', servicio: null }],
     ]);
-    const xlsx = await configuracionStAXlsx(c, 'CL', 'Matriz ST', ids);
+    const xlsx = await configuracionStAXlsx(c, 'CL', LEADTIMES, ids);
     const leido = await xlsxAConfiguracionSt(xlsx);
     expect(leido.grupoLeadtime).toBe('Matriz ST');
-    const { configuracion, errores } = normalizarConfiguracionSt({
-      ...leido.entrada,
-      grupoLeadtimeId: c.grupoLeadtimeId,
-    });
+    expect(leido.grupos.map((g) => g.leadtime)).toEqual(['', 'Matriz provincia']);
+    // El servicio pasa los nombres a ids
+    const servicio = new ConfiguracionStService(
+      {} as never,
+      {} as never,
+      { registrarCambio: () => undefined } as never,
+      { gruposDeMatrices: async () => [...LEADTIMES].map(([id, nombre]) => ({ id, nombre })) } as never,
+    );
+    const { configuracion, errores } = await servicio.importar('CL', xlsx);
     expect(errores).toEqual([]);
     expect(configuracion).toEqual(c);
   });
@@ -634,6 +649,156 @@ describe('El reporte', () => {
     expect(guardados[1].map((f) => f.tipo).sort()).toEqual(['recepcion', 'simulacion', 'transferencia']);
     expect(r.cobertura).toMatchObject({ tiendas: 1, fallidas: [], caida: false, idsGuardados: 0, idsConsultados: 2 });
     expect(r.usuarioEmail).toBe('u@ripley.cl');
+  });
+
+  describe('Lead time general o por grupo de tiendas', () => {
+    /** Punta Arenas en las dos mallas: en la de Lima transfiere el jueves; en la de provincia, el martes */
+    const conDos = () => {
+      const m = montar();
+      const grupos: Record<string, unknown> = {
+        lima: { ...grupoSt, id: 'lima', nombre: 'ST lima' },
+        prov: { ...grupoSt, id: 'prov', nombre: 'ST provincia' },
+      };
+      const tabla = { lima: [_, _, _, 'A', _, _, _], prov: [_, 'A', _, _, _, _, _] } as Record<string, Celda[]>;
+      const recepcion = { lima: '2026-10-26', prov: '2026-10-19' } as Record<string, string>;
+      Object.assign(m.gruposLeadtime, {
+        grupoDeMatrices: vi.fn(async (_pais: string, id?: string) => grupos[id ?? 'lima']),
+        calcular: vi.fn(async (id: string) => ({
+          filas: ['10096', '10097'].map((codigo) => ({
+            codigo,
+            nombre: codigo,
+            usada: 'Valle',
+            venta: HOY,
+            transferencia: '2026-10-13',
+            recepcion: recepcion[id],
+            despacho: recepcion[id],
+            diasHastaDespacho: 7,
+          })),
+        })),
+      });
+      Object.assign((m.servicio as unknown as { matrices: object }).matrices, {
+        baseVigente: vi.fn(async (g: { id: string }) => ({
+          cabecera: { archivo: `${g.id}.xlsx`, cargadoEn: '2026-10-08T10:00:00Z' },
+          porCodigo: new Map(
+            ['10096', '10097'].map((codigo) => [
+              codigo,
+              interpretarTienda(fila(codigo, codigo, tabla[g.id], ['A+7', _, _, _, _, _, _])),
+            ]),
+          ),
+        })),
+      });
+      return m;
+    };
+    type Celda = string | null;
+    const generar = (m: ReturnType<typeof conDos>, extra: Partial<ConfiguracionSt>) =>
+      m.servicio.generar({
+        pais: 'CL',
+        hoy: HOY,
+        semanas: 3,
+        configuracion: configuracion({ bloqueos: [], grupoLeadtimeId: null, ...extra }),
+      });
+    const LIMA = { nombre: 'LIMA', tiendas: [tiendaCfg('10096')] };
+    const PROVINCIA = { nombre: 'PROVINCIA', tiendas: [tiendaCfg('10097')] };
+
+    it('cada grupo se cruza con su malla y sale con su fecha teórica', async () => {
+      const m = conDos();
+      const r = await generar(m, {
+        grupos: [
+          { ...LIMA, grupoLeadtimeId: 'lima' },
+          { ...PROVINCIA, grupoLeadtimeId: 'prov' },
+        ],
+      });
+      const [lima, provincia] = r.grupos.map((g) => g.tiendas[0]);
+      // El jueves 15 solo transfiere la de Lima, aunque las dos tengan capacidad ese día
+      expect(lima.transferencia.dias[3]?.recepcion).toMatchObject({ fecha: '2026-10-26' });
+      expect(provincia.transferencia.dias[3]?.recepcion ?? null).toBeNull();
+      expect(lima.fechas.recepcionTeorica).toBe('2026-10-26');
+      expect(provincia.fechas.recepcionTeorica).toBe('2026-10-19');
+      expect(r.malla.grupos).toEqual([
+        { id: 'lima', nombre: 'ST lima', de: ['LIMA'] },
+        { id: 'prov', nombre: 'ST provincia', de: ['PROVINCIA'] },
+      ]);
+      expect(r.malla.aviso).toBeUndefined();
+      expect(r.malla.cargada).toBe(true);
+    });
+
+    it('con el general, todas las tiendas usan el mismo y se lee una sola vez', async () => {
+      const m = conDos();
+      const r = await generar(m, { grupoLeadtimeId: 'prov', grupos: [LIMA, PROVINCIA] });
+      expect(r.grupos.map((g) => g.tiendas[0].fechas.recepcionTeorica)).toEqual(['2026-10-19', '2026-10-19']);
+      expect(r.malla).toMatchObject({ grupo: { nombre: 'ST provincia' }, archivo: 'prov.xlsx' });
+      expect(r.malla.grupos).toBeUndefined();
+      expect(m.gruposLeadtime.calcular).toHaveBeenCalledTimes(1);
+    });
+
+    it('el de un grupo manda sobre el general; sin ninguno, se avisa de qué grupo es', async () => {
+      const con = await generar(conDos(), {
+        grupoLeadtimeId: 'lima',
+        grupos: [LIMA, { ...PROVINCIA, grupoLeadtimeId: 'prov' }],
+      });
+      expect(con.grupos.map((g) => g.tiendas[0].fechas.recepcionTeorica)).toEqual(['2026-10-26', '2026-10-19']);
+
+      const sin = await generar(conDos(), { grupos: [LIMA, { ...PROVINCIA, grupoLeadtimeId: 'prov' }] });
+      expect(sin.malla.aviso).toBe(
+        'LIMA: Sin grupo de Lead time vinculado: se usa "ST lima". Vincúlalo en la configuración.',
+      );
+    });
+
+    it('si el Lead time de un grupo falla, el otro sale igual', async () => {
+      const m = conDos();
+      const calcular = vi.mocked(m.gruposLeadtime.calcular as (id: string) => Promise<unknown>);
+      const bien = calcular.getMockImplementation()!;
+      calcular.mockImplementation(async (id: string) => {
+        if (id === 'prov') throw new Error('sin versión');
+        return bien(id);
+      });
+      const r = await generar(m, {
+        grupos: [
+          { ...LIMA, grupoLeadtimeId: 'lima' },
+          { ...PROVINCIA, grupoLeadtimeId: 'prov' },
+        ],
+      });
+      expect(r.grupos[0].tiendas[0].fechas.recepcionTeorica).toBe('2026-10-26');
+      expect(r.grupos[1].tiendas[0].fechas.avisoTeorica).toMatch(/sin versión/);
+      expect(r.cobertura.fallidas).toEqual([
+        { codigo: '—', agenda: 'leadtime', error: 'PROVINCIA: No se pudo calcular el Lead time: sin versión' },
+      ]);
+    });
+
+    it('los vínculos no se repiten, y un grupo sin tiendas no cuenta', () => {
+      expect(
+        vinculosDeLeadtime({
+          grupoLeadtimeId: 'a',
+          grupos: [
+            LIMA,
+            { ...PROVINCIA, grupoLeadtimeId: 'a' },
+            { nombre: 'Vacío', grupoLeadtimeId: 'b', tiendas: [] },
+          ],
+        }),
+      ).toEqual([{ id: 'a', grupos: ['LIMA', 'PROVINCIA'] }]);
+      expect(vinculosDeLeadtime({ grupoLeadtimeId: 'a', grupos: [] })).toEqual([{ id: 'a', grupos: [] }]);
+    });
+
+    it('al guardar, el de cada grupo tiene que ser de matrices del país', async () => {
+      const servicio = new ConfiguracionStService(
+        {} as never,
+        {} as never,
+        {} as never,
+        {
+          gruposDeMatrices: async () => [{ id: 'a0000000-0000-4000-8000-000000000001', nombre: 'ST lima' }],
+        } as never,
+      );
+      const guardar = (id: string) =>
+        servicio.guardar(
+          'PE',
+          { grupos: [{ nombre: 'PROVINCIA', grupoLeadtimeId: id, tiendas: [tiendaCfg('20001')] }] },
+          { id: 'u' } as never,
+        );
+      await expect(guardar('a0000000-0000-4000-8000-000000000009')).rejects.toThrow(
+        /PROVINCIA: el grupo de Lead time no es de este país/,
+      );
+      await expect(guardar('cualquiera')).rejects.toThrow(/su grupo de Lead time no es válido/);
+    });
   });
 
   it('con los ids guardados va directo a las capacidades: no vuelve a buscar agendas ni lugares', async () => {
@@ -1022,7 +1187,7 @@ describe('La hora de corte del ST', () => {
 
   it('va y vuelve en el Excel de la configuración', async () => {
     const c = normalizarConfiguracionSt({ horaCorte: '22:00' }).configuracion;
-    const libro = await configuracionStAXlsx(c, 'CL', null);
+    const libro = await configuracionStAXlsx(c, 'CL', new Map());
     const { entrada } = await xlsxAConfiguracionSt(libro);
     expect(normalizarConfiguracionSt(entrada).configuracion.horaCorte).toBe('22:00');
   });

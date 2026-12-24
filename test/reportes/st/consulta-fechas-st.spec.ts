@@ -57,7 +57,9 @@ function servicio(extra: Partial<MallasDelPais> = {}, bloqueos: BloqueoSt[] = []
   };
   return new ConsultaFechasStService(
     { actual: async () => ({ configuracion }) } as unknown as ConfiguracionStService,
-    { mallasDelPais: async () => mallas } as unknown as ReporteStService,
+    {
+      mallasPorGrupo: async () => ({ vinculos: [], todas: [mallas], deGrupo: () => mallas, info: mallas.info }),
+    } as unknown as ReporteStService,
   );
 }
 const HOY = '2026-12-23';
@@ -195,6 +197,66 @@ describe('La consulta', () => {
     expect(r.filas[2].resultado).toMatchObject({ fecha: '2026-10-12', malla: 'Valle' });
     const v = await s.consultar('CL', 'recepcion', [{ codigo: '10002', fecha: '16/10/2026' }], HOY);
     expect(v.filas[0].resultado).toMatchObject({ fecha: '2026-10-19', malla: 'CYBER' });
+  });
+
+  it('con una malla por grupo, cada tienda usa la suya; una de fuera del reporte, la que la tenga', async () => {
+    const de = (nombre: string, tiendas: [string, ReturnType<typeof malla>][]): MallasDelPais => ({
+      valle: new Map(tiendas),
+      eventos: [],
+      info: { cargada: true, base: 'Regular', grupo: { id: nombre, nombre }, eventos: [] },
+    });
+    const lima = de('ST lima', [['10002', CONCEPCION]]);
+    // Concepción también está en la de provincia, con otros días: no es la suya
+    const provincia = de('ST provincia', [
+      ['10002', CONCEPCION_EVENTO],
+      ['10096', PUNTA_ARENAS],
+      ['10050', DOBLE],
+    ]);
+    const s = new ConsultaFechasStService(
+      {
+        actual: async () => ({
+          configuracion: {
+            grupoLeadtimeId: null,
+            bloqueos: [],
+            grupos: [
+              { nombre: 'LIMA', grupoLeadtimeId: 'ST lima', tiendas: [{ codigo: '10002', nombre: 'Concepción' }] },
+              { nombre: 'PROV', grupoLeadtimeId: 'ST provincia', tiendas: [{ codigo: '10096', nombre: 'P. Arenas' }] },
+            ],
+          },
+        }),
+      } as unknown as ConfiguracionStService,
+      {
+        mallasPorGrupo: async () => ({
+          vinculos: [],
+          todas: [lima, provincia],
+          deGrupo: (g: string) => (g === 'LIMA' ? lima : provincia),
+          info: {
+            ...lima.info,
+            grupos: [
+              { id: 'l', nombre: 'ST lima', de: ['LIMA'] },
+              { id: 'p', nombre: 'ST provincia', de: ['PROV'] },
+            ],
+          },
+        }),
+      } as unknown as ReporteStService,
+    );
+    const r = await s.consultar(
+      'PE',
+      'recepcion',
+      [
+        { codigo: '10002', fecha: '12/10/2026' },
+        { codigo: '10096', fecha: '15/10/2026' },
+        { codigo: '10050', fecha: '12/10/2026' },
+        { codigo: '10051', fecha: '12/10/2026' },
+      ],
+      HOY,
+    );
+    expect(r.filas.map((f) => [f.leadtime, f.resultado?.fecha ?? f.error])).toEqual([
+      ['ST lima', '2026-10-14'],
+      ['ST provincia', '2026-10-26'],
+      ['ST provincia', '2026-10-15'],
+      [null, 'La tienda no está en ninguna de las mallas vinculadas ("ST lima", "ST provincia").'],
+    ]);
   });
 
   it('la recepción en un inventario se avisa sin cambiar la fecha de la malla', async () => {

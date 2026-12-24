@@ -58,7 +58,8 @@ function cabecera(hoja: ExcelJS.Worksheet, titulos: Array<[string, number]>, gri
 export async function configuracionStAXlsx(
   c: ConfiguracionSt,
   pais: string,
-  grupoLeadtime: string | null,
+  /** Los grupos de Lead time del país, por su id: en el Excel van con su nombre */
+  gruposLeadtime: Map<string, string>,
   ids: Map<string, IdsAgendaSt> = new Map(),
 ): Promise<Buffer> {
   const libro = new ExcelJS.Workbook();
@@ -83,7 +84,7 @@ export async function configuracionStAXlsx(
     ],
     [
       'General',
-      'El grupo de Lead time por su nombre, tal cual. La simulación da la fecha real: almacén, SKU, método, servicio y canal.',
+      'El grupo de Lead time por su nombre, tal cual: vale para todas las tiendas. Si cada grupo de tiendas usa el suyo (Lima y provincia), va en la hoja «Grupos». La simulación da la fecha real: almacén, SKU, método, servicio y canal.',
     ],
     [
       'Tiendas',
@@ -110,7 +111,7 @@ export async function configuracionStAXlsx(
   ]);
   const s = c.simulacion;
   [
-    ['Grupo de Lead time', grupoLeadtime ?? ''],
+    ['Grupo de Lead time', gruposLeadtime.get(c.grupoLeadtimeId ?? '') ?? ''],
     ['Hora de corte', c.horaCorte ?? ''],
     ['Almacén', s?.almacen ?? ''],
     ['SKU', s?.sku ?? ''],
@@ -120,8 +121,11 @@ export async function configuracionStAXlsx(
   ].forEach((f) => general.addRow(f));
 
   const grupos = libro.addWorksheet('Grupos');
-  cabecera(grupos, [['Grupo', 30]]);
-  c.grupos.forEach((g) => grupos.addRow([g.nombre]));
+  cabecera(grupos, [
+    ['Grupo', 30],
+    ['Grupo de Lead time', 30],
+  ]);
+  c.grupos.forEach((g) => grupos.addRow([g.nombre, gruposLeadtime.get(g.grupoLeadtimeId ?? '') ?? '']));
 
   const hoja = libro.addWorksheet('Tiendas');
   cabecera(
@@ -183,15 +187,33 @@ export async function configuracionStAXlsx(
   return Buffer.from(await libro.xlsx.writeBuffer());
 }
 
-/** Lo leído del Excel, sin comprobar (lo comprueba `normalizarConfiguracionSt`) y el nombre del grupo de Lead time */
-export async function xlsxAConfiguracionSt(
-  contenido: Buffer,
-): Promise<{ entrada: Record<string, unknown>; grupoLeadtime: string; errores: string[] }> {
+/** Un grupo de tiendas del Excel, con el nombre de su grupo de Lead time (vacío: el general) */
+interface GrupoLeido {
+  nombre: string;
+  leadtime: string;
+  tiendas: Record<string, unknown>[];
+}
+
+/**
+ * Lo leído del Excel, sin comprobar (lo comprueba `normalizarConfiguracionSt`).
+ * Los grupos de Lead time van por su nombre: falta pasarlos a su id.
+ */
+export async function xlsxAConfiguracionSt(contenido: Buffer): Promise<{
+  entrada: Record<string, unknown>;
+  grupoLeadtime: string;
+  grupos: GrupoLeido[];
+  errores: string[];
+}> {
   const libro = new ExcelJS.Workbook();
   try {
     await libro.xlsx.load(contenido as unknown as ArrayBuffer);
   } catch {
-    return { entrada: {}, grupoLeadtime: '', errores: ['El archivo no es un Excel .xlsx que se pueda leer.'] };
+    return {
+      entrada: {},
+      grupoLeadtime: '',
+      grupos: [],
+      errores: ['El archivo no es un Excel .xlsx que se pueda leer.'],
+    };
   }
   const errores: string[] = [];
   const hojaDe = (nombre: string) => libro.worksheets.find((h) => soloPalabras(h.name) === soloPalabras(nombre));
@@ -213,13 +235,13 @@ export async function xlsxAConfiguracionSt(
   if (!hojaDe('Tiendas')) errores.push('Falta la hoja "Tiendas": exporta la configuración desde Nexo y edítala ahí.');
   const general = new Map(filas('General').map((f) => [soloPalabras(f.dato), f.valor ?? '']));
   // Un Excel de antes trae «Semanas» y «Recepción desde»: se ignoran, todo se lee desde hoy
-  const ordenGrupos = filas('Grupos').map((f) => ({ nombre: f.grupo ?? '' }));
-  const grupos = new Map<string, { nombre: string; tiendas: Record<string, unknown>[] }>();
+  const ordenGrupos = filas('Grupos').map((f) => ({ nombre: f.grupo ?? '', leadtime: f['grupo de lead time'] ?? '' }));
+  const grupos = new Map<string, GrupoLeido>();
   for (const g of ordenGrupos) if (g.nombre.trim()) grupos.set(soloPalabras(g.nombre), { ...g, tiendas: [] });
   for (const f of filas('Tiendas')) {
     const nombreGrupo = f.grupo ?? '';
     const clave = soloPalabras(nombreGrupo);
-    if (!grupos.has(clave)) grupos.set(clave, { nombre: nombreGrupo, tiendas: [] });
+    if (!grupos.has(clave)) grupos.set(clave, { nombre: nombreGrupo, leadtime: '', tiendas: [] });
     grupos.get(clave)!.tiendas.push({
       codigo: f.codigo,
       nombre: f.nombre,
@@ -253,7 +275,6 @@ export async function xlsxAConfiguracionSt(
         servicio: general.get('servicio'),
         canal: general.get('canal'),
       },
-      grupos: [...grupos.values()],
       pickingRt: picking('pickingRt'),
       pickingDt: picking('pickingDt'),
       bloqueos: filas('Inventarios y feriados').map((f) => ({
@@ -265,6 +286,7 @@ export async function xlsxAConfiguracionSt(
       })),
     },
     grupoLeadtime: general.get('grupo de lead time') ?? '',
+    grupos: [...grupos.values()],
     errores,
   };
 }
