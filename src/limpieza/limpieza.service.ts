@@ -8,7 +8,8 @@ export const CADA_MS = 24 * 60 * 60_000;
 
 /**
  * Una vez al día borra lo que ya caducó: los mensajes del agente y el registro
- * de uso de hace más de 2 meses, y los turnos del agente de hace más de 30 días.
+ * de uso de hace más de 2 meses, y los turnos del agente y las peticiones del G12
+ * de hace más de 30 días.
  *
  * Qué se borra y desde cuándo lo dice la base (`nexo_limpiar_antiguos()`, en
  * docs/sql/supabase/15-limpieza.sql): aquí solo se le avisa. Sin ese script no

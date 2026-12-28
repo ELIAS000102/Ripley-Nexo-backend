@@ -17,7 +17,7 @@ import { asegurarTurnoDelPais } from '../comun/turno-pais.js';
 const TABLA = 'g12_actualizaciones';
 const TABLA_PETICIONES = 'g12_peticiones';
 
-/** Lo que se guarda de cada actualización: 60 días */
+/** Lo que se guarda de cada actualización: 60 días. Sus peticiones, 30 (las borra la limpieza diaria, 15-limpieza.sql) */
 const DIAS_HISTORIAL = 60;
 
 /** De una agenda se guardan sus próximos 14 días, no los 45 que se leen */
@@ -177,7 +177,7 @@ function sinSenales(a: Pick<ActualizacionG12, 'latido' | 'inicio'>, ahora = Date
  * **solo puede haber una actualización en curso por país**. Lo garantiza la
  * base (un índice único sobre las que están en curso); aquí se comprueba antes
  * para poder decir quién la tiene, y se liberan las que dejaron de dar señales.
- * Se guardan 60 días.
+ * Se guardan 60 días; el detalle de las peticiones, 30.
  */
 @Injectable()
 export class HistorialG12Service {
