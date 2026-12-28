@@ -34,6 +34,7 @@ import { LeadTimeModule } from './lead_time/lead-time.module.js';
 import { TareasModule } from './tareas/tareas.module.js';
 import { AgenteV3Module } from './agente-v3/agente-v3.module.js';
 import { EnVivoModule } from './en-vivo/en-vivo.module.js';
+import { SaludModule } from './salud/salud.module.js';
 
 /**
  * Módulo raíz: registra la configuración global (variables de entorno),
@@ -76,6 +77,7 @@ import { EnVivoModule } from './en-vivo/en-vivo.module.js';
     // El chat del agente, entero en el backend (agente-v3/PLAN.md)
     AgenteV3Module,
     ChatsModule,
+    SaludModule,
   ],
   providers: [
     // Toda ruta exige sesión salvo las marcadas con @Publico()
