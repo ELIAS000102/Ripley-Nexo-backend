@@ -151,6 +151,23 @@ describe('El cliente de Ripley, con ritmo', () => {
     expect(maximo).toBe(2);
   });
 
+  it('una simulación recordada se suelta sola al caducar', async () => {
+    const { servicio, http } = montar();
+    const { simulaciones } = servicio as unknown as { simulaciones: Map<string, unknown> };
+    vi.useFakeTimers();
+    try {
+      const pedida = servicio.postDeLectura('/simulador', 'PE', { sku: '1', destino: 'Lima' });
+      await vi.advanceTimersByTimeAsync(1000);
+      await pedida;
+      expect(simulaciones.size).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(simulaciones.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('una simulación repetida enseguida sale de lo recordado, y una escritura la olvida', async () => {
     const { servicio, http } = montar();
     const pedir = () => servicio.postDeLectura('/simulador', 'PE', { sku: '1', destino: 'Lima' });

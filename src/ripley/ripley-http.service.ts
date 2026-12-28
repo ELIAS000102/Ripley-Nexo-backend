@@ -97,6 +97,7 @@ export class RipleyHttpService {
 
   /** Las últimas simulaciones, por lo que se pidió y con qué token */
   private readonly simulaciones = new Map<string, { t: number; data: unknown }>();
+  private limpieza: ReturnType<typeof setTimeout> | null = null;
 
   /** El cupo de cada token, por país: cuántas llamadas lleva en su ventana */
   private readonly cupos = new Map<string, Cupo>();
@@ -537,10 +538,19 @@ export class RipleyHttpService {
 
   private recordarSimulacion(clave: string, data: unknown) {
     this.simulaciones.set(clave, { t: Date.now(), data: structuredClone(data) });
-    if (this.simulaciones.size > 300) {
+    this.programarLimpieza();
+  }
+
+  /** Suelta las simulaciones caducadas aunque no lleguen más: si no, ocupan memoria sin servir */
+  private programarLimpieza() {
+    if (this.limpieza) return;
+    this.limpieza = setTimeout(() => {
+      this.limpieza = null;
       const limite = Date.now() - SIMULACION_RECORDADA_MS;
-      for (const [k, v] of this.simulaciones) if (v.t < limite) this.simulaciones.delete(k);
-    }
+      for (const [k, v] of this.simulaciones) if (v.t <= limite) this.simulaciones.delete(k);
+      if (this.simulaciones.size) this.programarLimpieza();
+    }, SIMULACION_RECORDADA_MS);
+    this.limpieza.unref?.();
   }
 
   private olvidarSimulaciones(pais: string) {

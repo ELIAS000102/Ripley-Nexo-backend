@@ -124,6 +124,25 @@ describe('Caché de catálogos: cuándo se olvida', () => {
     vi.useRealTimers();
   });
 
+  it('suelta lo caducado aunque nadie lo vuelva a pedir, y conserva lo vigente', async () => {
+    vi.useFakeTimers();
+    const cache = new CacheCatalogosService(contextoDe('u1'));
+    const { entradas } = cache as unknown as { entradas: Map<string, unknown> };
+
+    await cache.recordar('offices', 'PE', async () => 'dato');
+    vi.advanceTimersByTime(30_000);
+    await cache.recordar('services', 'PE', async () => 'dato');
+
+    vi.advanceTimersByTime(30_000);
+    expect([...entradas.keys()]).toEqual(['u1|PE|services']);
+
+    vi.advanceTimersByTime(60_000);
+    expect(entradas.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    vi.useRealTimers();
+  });
+
   it('un fallo no se guarda como si fuera un dato', async () => {
     const cache = new CacheCatalogosService(contextoDe('u1'));
     const traer = vi.fn().mockRejectedValueOnce(new Error('502')).mockResolvedValueOnce('dato');

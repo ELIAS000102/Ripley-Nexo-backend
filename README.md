@@ -98,7 +98,8 @@ para usarlo.
 | --- | --- |
 | `npm run start:dev` | Servidor en modo watch |
 | `npm run build` | Compila el proyecto |
-| `npm run start:prod` | Servidor con el código ya compilado |
+| `npm start` | Servidor con el código ya compilado (`npm run build` antes): es el arranque de Railway, con la memoria acotada |
+| `npm run start:prod` | Lo mismo que `npm start` |
 | `npm run lint` | Linter sobre el código |
 | `npm run format` | Formatea el código |
 | `npm test` | Los tests, en `test/` |

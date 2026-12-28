@@ -41,6 +41,9 @@ export class CacheCatalogosService {
 
   private readonly entradas = new Map<string, { valor: unknown; expira: number }>();
 
+  /** La próxima limpieza; `null` si no hay nada guardado */
+  private limpieza: ReturnType<typeof setTimeout> | null = null;
+
   constructor(private readonly contexto: ContextoPeticion) {}
 
   /**
@@ -69,8 +72,27 @@ export class CacheCatalogosService {
     }
 
     this.entradas.set(completa, { valor, expira: Date.now() + this.VIDA_MS });
+    this.programarLimpieza();
 
     return valor;
+  }
+
+  /**
+   * Suelta lo caducado al minuto, aunque nadie lo vuelva a pedir.
+   *
+   * Un catálogo entero son miles de filas por usuario y país: sin esto se
+   * quedaban en memoria hasta llegar al tope, y Railway cobra la memoria
+   * ocupada aunque nadie esté usando el sistema.
+   */
+  private programarLimpieza(): void {
+    if (this.limpieza) return;
+    this.limpieza = setTimeout(() => {
+      this.limpieza = null;
+      const ahora = Date.now();
+      for (const [clave, e] of this.entradas) if (e.expira <= ahora) this.entradas.delete(clave);
+      if (this.entradas.size) this.programarLimpieza();
+    }, this.VIDA_MS);
+    this.limpieza.unref?.();
   }
 
   /**
