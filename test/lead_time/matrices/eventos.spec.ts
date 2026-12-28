@@ -163,7 +163,6 @@ describe('Las matrices de eventos', () => {
     });
     const { malla } = await servicio.actual(G);
     expect([malla?.id, malla?.tiendas.length]).toEqual(['v1', 2]);
-    expect((await servicio.historial(G)).map((h) => h.id)).toEqual(['v1']);
   });
 
   it('si no se pueden guardar las tiendas, la carga se quita y sigue la anterior', async () => {

@@ -1,16 +1,12 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
+import { cancelarActualizacion, EstadoPorPais, LATIDO_MS } from '../comun/actualizaciones.js';
 import { ConfiguracionStService } from './configuracion-st.service.js';
 import { DIAS_PICKING_POR_DEFECTO, NOMBRE_PICKING, SEMANAS_POR_DEFECTO } from './configuracion-st.js';
 import { DatosStService, type ActualizacionSt, type ResumenPeticionesSt } from './datos-st.service.js';
 import type { AlcanceSt, PasoSt, PeticionSt, ReporteSt } from './interfaces/reporte-st.interface.js';
 import { alcanceEfectivo, ReporteStService, TIENDAS_A_LA_VEZ } from './reporte-st.service.js';
-
-/** Cada cuánto da señal de vida una actualización, también mientras espera a Ripley */
-const LATIDO_MS = 30_000;
-/** Cuánto vale el estado de un país antes de volver a leerlo */
-const ESTADO_MS = 1000;
 
 /** Lo que el panel pregunta cada pocos segundos: barato, sin el reporte */
 export interface EstadoSt {
@@ -39,7 +35,14 @@ export class ActualizadorStService {
   private readonly logger = new Logger(ActualizadorStService.name);
   /** Las que corren en este proceso, y quién pidió cancelarlas */
   private readonly enMarcha = new Map<string, { cancelar: string | null; resumen?: ResumenPeticionesSt }>();
-  private readonly estados = new Map<string, { hasta: number; promesa: Promise<EstadoSt> }>();
+  private readonly estados = new EstadoPorPais<EstadoSt>(async (pais) => {
+    const [enCurso, { ultima, cambio }, version] = await Promise.all([
+      this.datos.enCurso(pais),
+      this.datos.ultimas(pais),
+      this.datos.versionReporte(pais),
+    ]);
+    return { enCurso, ultima, cambio, version };
+  });
 
   constructor(
     private readonly configuracion: ConfiguracionStService,
@@ -97,7 +100,7 @@ export class ActualizadorStService {
       })),
     ];
     const a = await this.datos.crear(pais, usuario, total, pasos);
-    this.estados.delete(pais);
+    this.estados.olvidar(pais);
     const resumen: ResumenPeticionesSt = { total: 0, error: 0, sinDatos: 0, omitidas: 0 };
     this.enMarcha.set(a.id, { cancelar: null, resumen });
     void this.correr(a, usuario, async () => {
@@ -112,7 +115,7 @@ export class ActualizadorStService {
         usuarioEmail: usuario.email ?? null,
         actualizacionId: a.id,
         avance: async ({ hechas, codigo, grupo, peticiones }) => {
-          this.estados.delete(pais);
+          this.estados.olvidar(pais);
           sumar(resumen, peticiones);
           const paso = pasos.find((x) => x.titulo === grupo && x.hechas < x.total);
           if (paso) {
@@ -131,44 +134,19 @@ export class ActualizadorStService {
   }
 
   async cancelar(pais: string, id: string, usuario: UsuarioAutenticado) {
-    const a = await this.datos.enCurso(pais);
-    if (!a || a.id !== id) throw new BadRequestException('Esa actualización ya no está en curso.');
-    const propia = this.enMarcha.get(id);
-    if (!propia) {
-      // Corre en otro proceso (o se perdió): se da por cancelada; si sigue viva, su latido lo verá
-      if (
-        a.usuarioEmail &&
-        a.usuarioEmail !== usuario.email &&
-        Date.now() - new Date(a.latido ?? a.inicio).getTime() < LATIDO_MS * 2
-      )
-        throw new ForbiddenException('La está corriendo otro servidor: espera a que termine.');
-      await this.datos.terminar(id, 'cancelada', `Cancelada por ${usuario.email ?? 'alguien'}.`);
-    } else propia.cancelar = usuario.email ?? 'alguien';
-    this.estados.delete(pais);
-    return { cancelada: true };
+    const r = await cancelarActualizacion(this.datos, this.enMarcha, pais, id, usuario);
+    this.estados.olvidar(pais);
+    return r;
   }
 
   /** El del país leído ahora (sin la caché de 1 s): lo empuja «en vivo» a los paneles */
   estadoAhora(pais: string): Promise<EstadoSt> {
-    this.estados.delete(pais);
-    return this.estado(pais);
+    return this.estados.leerAhora(pais);
   }
 
   /** Lo que está pasando en el país: lo lee el panel al abrir el reporte (después le llega «en vivo») */
   estado(pais: string): Promise<EstadoSt> {
-    const guardado = this.estados.get(pais);
-    if (guardado && guardado.hasta > Date.now()) return guardado.promesa;
-    const promesa = (async () => {
-      const [enCurso, { ultima, cambio }, version] = await Promise.all([
-        this.datos.enCurso(pais),
-        this.datos.ultimas(pais),
-        this.datos.versionReporte(pais),
-      ]);
-      return { enCurso, ultima, cambio, version };
-    })();
-    this.estados.set(pais, { hasta: Date.now() + ESTADO_MS, promesa });
-    promesa.catch(() => this.estados.delete(pais));
-    return promesa;
+    return this.estados.leer(pais);
   }
 
   /** La actualización en sí, con la identidad (y el token de Ripley) de quien la lanzó */
@@ -202,7 +180,7 @@ export class ActualizadorStService {
       } finally {
         clearInterval(latido);
         this.enMarcha.delete(a.id);
-        this.estados.delete(a.pais);
+        this.estados.olvidar(a.pais);
       }
     });
   }

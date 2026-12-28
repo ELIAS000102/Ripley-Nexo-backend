@@ -27,13 +27,12 @@ import { TransfModule } from './configuracion/transf-suc/transf.module.js';
 import { RutasModule } from './configuracion/rutas/rutas.module.js';
 import { MapaRutasModule } from './mapa-rutas/mapa-rutas.module.js';
 import { AtajosModule } from './configuracion/atajos/atajos.module.js';
-import { RutinasModule } from './rutinas/rutinas.module.js';
-import { NotificacionesModule } from './notificaciones/notificaciones.module.js';
 import { SimulacionModule } from './simulacion/simulacion.module.js';
 import { LeadTimeModule } from './lead_time/lead-time.module.js';
 import { TareasModule } from './tareas/tareas.module.js';
 import { AgenteV3Module } from './agente-v3/agente-v3.module.js';
 import { EnVivoModule } from './en-vivo/en-vivo.module.js';
+import { LimpiezaModule } from './limpieza/limpieza.module.js';
 import { SaludModule } from './salud/salud.module.js';
 
 /**
@@ -67,9 +66,8 @@ import { SaludModule } from './salud/salud.module.js';
     RutasModule,
     MapaRutasModule,
     AtajosModule,
-    RutinasModule,
-    NotificacionesModule,
     EnVivoModule,
+    LimpiezaModule,
     SimulacionModule,
     LeadTimeModule,
     TareasModule,

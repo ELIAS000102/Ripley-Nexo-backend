@@ -351,21 +351,6 @@ export abstract class VersionadoLeadtime<Item extends { codigo: string }, Interp
     };
   }
 
-  /** Las cargas de una versión, la más reciente primero */
-  async historial(grupo: GrupoRef, pedida: MallaElegida = { tipo: 'regular' }) {
-    const malla = await this.conNombreGuardado(grupo, pedida);
-    const { data, error } = await this.supabase.admin
-      .from(this.def.tabla)
-      .select(this.camposCabecera())
-      .eq('grupo_id', grupo.id)
-      .eq('tipo', malla.tipo)
-      .eq('nombre', nombreDe(malla))
-      .order('cargado_en', { ascending: false })
-      .limit(20);
-    if (error) this.fallo(error, 'leer el historial');
-    return (data as unknown as FilaCabecera[]).map((f) => this.datosDeCabecera(f, grupo));
-  }
-
   /** La última carga de la base, sin su detalle; `null` si no hay */
   async cabeceraBase(grupo: GrupoRef) {
     const f = await this.cabecera(grupo, { tipo: 'regular' });

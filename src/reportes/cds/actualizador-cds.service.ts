@@ -1,18 +1,20 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { hoyEnPais } from '../../nucleo/fechas.js';
 import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
+import { cancelarActualizacion, EstadoPorPais, LATIDO_MS } from '../comun/actualizaciones.js';
 import { delUsuario, otrosReportesEnCurso, type OtroReporteEnCurso } from '../comun/turno-pais.js';
 import { CdsService } from './cds.service.js';
 import { ConfiguracionCdsService } from './configuracion-cds.service.js';
-import { DatosCdsService, type ActualizacionCds, type PasoCds, type ResumenPeticionesCds } from './datos-cds.service.js';
+import {
+  DatosCdsService,
+  type ActualizacionCds,
+  type PasoCds,
+  type ResumenPeticionesCds,
+} from './datos-cds.service.js';
 import type { PeticionCds } from './interfaces/reporte-cds.interface.js';
 
-/** Cada cuánto da señal de vida, también mientras espera a Ripley */
-const LATIDO_MS = 30_000;
-/** Cuánto vale el estado de un país antes de volver a leerlo */
-const ESTADO_MS = 1000;
 export const DIAS_POR_DEFECTO = 3;
 
 /** Lo que el panel pregunta cada pocos segundos: barato, sin el reporte */
@@ -45,7 +47,16 @@ export class ActualizadorCdsService {
   private readonly logger = new Logger(ActualizadorCdsService.name);
   /** Las que corren en este proceso, y quién pidió cancelarlas */
   private readonly enMarcha = new Map<string, { cancelar: string | null; corrida?: Promise<void> }>();
-  private readonly estados = new Map<string, { hasta: number; promesa: Promise<EstadoPais> }>();
+  /** Lo del país, igual para todos: muchos paneles preguntando a la vez son una sola lectura */
+  private readonly estados = new EstadoPorPais<EstadoPais>(async (pais) => {
+    const [enCurso, { ultima, cambio }, version, otros] = await Promise.all([
+      this.datos.enCurso(pais),
+      this.datos.ultimas(pais),
+      this.datos.versionReporte(pais),
+      otrosReportesEnCurso(this.supabase.admin, pais, 'cds'),
+    ]);
+    return { enCurso, ultima, cambio, version, otros };
+  });
 
   constructor(
     private readonly cds: CdsService,
@@ -69,7 +80,7 @@ export class ActualizadorCdsService {
         `No hay centros de distribución configurados para ${pais}: agrégalos en "Configurar CDs".`,
       );
     const a = await this.datos.crear(pais, usuario, { dias, desde });
-    this.estados.delete(pais);
+    this.estados.olvidar(pais);
     const marcha: { cancelar: string | null; corrida?: Promise<void> } = { cancelar: null };
     this.enMarcha.set(a.id, marcha);
     marcha.corrida = this.correr(a, usuario, dias, desde);
@@ -82,21 +93,9 @@ export class ActualizadorCdsService {
   }
 
   async cancelar(pais: string, id: string, usuario: UsuarioAutenticado) {
-    const a = await this.datos.enCurso(pais);
-    if (!a || a.id !== id) throw new BadRequestException('Esa actualización ya no está en curso.');
-    const propia = this.enMarcha.get(id);
-    if (!propia) {
-      // Corre en otro proceso (o se perdió): se da por cancelada; si sigue viva, su latido lo verá
-      if (
-        a.usuarioEmail &&
-        a.usuarioEmail !== usuario.email &&
-        Date.now() - new Date(a.latido ?? a.inicio).getTime() < LATIDO_MS * 2
-      )
-        throw new ForbiddenException('La está corriendo otro servidor: espera a que termine.');
-      await this.datos.terminar(id, 'cancelada', `Cancelada por ${usuario.email ?? 'alguien'}.`);
-    } else propia.cancelar = usuario.email ?? 'alguien';
-    this.estados.delete(pais);
-    return { cancelada: true };
+    const r = await cancelarActualizacion(this.datos, this.enMarcha, pais, id, usuario);
+    this.estados.olvidar(pais);
+    return r;
   }
 
   /**
@@ -105,31 +104,13 @@ export class ActualizadorCdsService {
    * reportes, a cada uno solo le toca lo que tiene en curso él mismo.
    */
   async estado(pais: string, usuarioId: string): Promise<EstadoCds> {
-    const { otros, ...resto } = await this.estadoDelPais(pais);
+    const { otros, ...resto } = await this.estados.leer(pais);
     return { ...resto, otroReporte: delUsuario(otros, usuarioId) };
   }
 
   /** El del país leído ahora (sin la caché de 1 s), con quién actualiza otro reporte: lo empuja «en vivo» */
   delPaisAhora(pais: string): Promise<EstadoPais> {
-    this.estados.delete(pais);
-    return this.estadoDelPais(pais);
-  }
-
-  private estadoDelPais(pais: string): Promise<EstadoPais> {
-    const guardado = this.estados.get(pais);
-    if (guardado && guardado.hasta > Date.now()) return guardado.promesa;
-    const promesa = (async () => {
-      const [enCurso, { ultima, cambio }, version, otros] = await Promise.all([
-        this.datos.enCurso(pais),
-        this.datos.ultimas(pais),
-        this.datos.versionReporte(pais),
-        otrosReportesEnCurso(this.supabase.admin, pais, 'cds'),
-      ]);
-      return { enCurso, ultima, cambio, version, otros };
-    })();
-    this.estados.set(pais, { hasta: Date.now() + ESTADO_MS, promesa });
-    promesa.catch(() => this.estados.delete(pais));
-    return promesa;
+    return this.estados.leerAhora(pais);
   }
 
   /** La actualización en sí, con la identidad (y el token de Ripley) de quien la lanzó */
@@ -176,7 +157,7 @@ export class ActualizadorCdsService {
             await volcar();
           },
           agenda: async ({ cd, ok }) => {
-            this.estados.delete(a.pais);
+            this.estados.olvidar(a.pais);
             hechas++;
             const paso = pasos.find((p) => p.clave === cd);
             if (paso) {
@@ -216,7 +197,7 @@ export class ActualizadorCdsService {
       } finally {
         clearInterval(latido);
         this.enMarcha.delete(a.id);
-        this.estados.delete(a.pais);
+        this.estados.olvidar(a.pais);
       }
     });
   }

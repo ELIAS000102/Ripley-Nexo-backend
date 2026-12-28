@@ -14,7 +14,7 @@ import { partirListaUnica } from '../../utils/lista.util.js';
 import { filtrarPorNombre } from '../../utils/nombre.util.js';
 import { EditarCapacidadDto, EditarCapacidadTransferenciaDto } from '../../dto/edicion.dto.js';
 import { TransferenciaAgendasService } from '../../../agendas/transferencia/transferencia-agendas.service.js';
-import { etiquetaDeLado, rutaDe } from '../../consultas/capacidad-transferencia/capacidad-transferencia.service.js';
+import { etiquetaDeLado, rutaDe } from '../../utils/transferencia.util.js';
 import type {
   AgendaEditada,
   OficinaEditada,

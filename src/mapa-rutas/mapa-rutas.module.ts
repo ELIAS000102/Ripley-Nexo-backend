@@ -7,7 +7,7 @@ import { ActualizadorMapaRutasService } from './actualizador-mapa-rutas.service.
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
 import { ConsultaMapaRutasService } from './consulta-mapa-rutas.service.js';
 import { DatosMapaRutasService } from './datos-mapa-rutas.service.js';
-import { DiagnosticoMapaRutasService } from './diagnostico-mapa-rutas.service.js';
+import { LecturasMapaRutasService } from './lecturas-mapa-rutas.service.js';
 import { MapaRutasController } from './mapa-rutas.controller.js';
 
 /** Las rutas de despacho en el mapa: configuración por grupos, foto, su actualización a mano y la lectura de cada persona. */
@@ -15,7 +15,7 @@ import { MapaRutasController } from './mapa-rutas.controller.js';
   imports: [RipleyModule, RutasModule, OplMasivoModule, ReportesComunModule],
   controllers: [MapaRutasController],
   providers: [
-    DiagnosticoMapaRutasService,
+    LecturasMapaRutasService,
     DatosMapaRutasService,
     ConfiguracionMapaRutasService,
     ActualizadorMapaRutasService,

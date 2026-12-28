@@ -116,18 +116,6 @@ export class AprendizajeService {
     ];
   }
 
-  /** Las palabras que enseñó el equipo, para los prompts. Sin la tabla (falta el sql/03), ninguna */
-  async vocabulario(pais: string): Promise<Array<{ termino: string; significa: string }>> {
-    const { data, error } = await this.supabase.admin
-      .from('agente_vocabulario')
-      .select('termino, significa')
-      .eq('pais', pais)
-      .order('termino')
-      .limit(80);
-    if (error) return [];
-    return (data ?? []) as Array<{ termino: string; significa: string }>;
-  }
-
   private async terminosActuales(
     pais: string,
     terminos: string[],

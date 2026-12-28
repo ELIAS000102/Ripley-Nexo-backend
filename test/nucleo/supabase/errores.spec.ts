@@ -30,7 +30,7 @@ describe('nucleo/supabase/errores', () => {
 
   it('duplicado', () => {
     expect(esDuplicado({ code: '23505' })).toBe(true);
-    expect(esDuplicado({ message: 'duplicate key value violates unique constraint "rutinas_nombre_idx"' })).toBe(true);
+    expect(esDuplicado({ message: 'duplicate key value violates unique constraint "atajos_nombre_idx"' })).toBe(true);
     expect(esDuplicado({ code: '42703' })).toBe(false);
   });
 

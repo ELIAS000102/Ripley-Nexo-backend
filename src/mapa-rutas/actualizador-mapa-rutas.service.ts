@@ -1,14 +1,15 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { RutaDistrito } from '../configuracion/rutas/interfaces/rutas.interface.js';
 import { RutasService } from '../configuracion/rutas/rutas.service.js';
 import { ContextoPeticion } from '../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import { enParalelo } from '../nucleo/lotes.util.js';
 import { SupabaseService } from '../nucleo/supabase/supabase.service.js';
+import { cancelarActualizacion, EstadoPorPais, LATIDO_MS } from '../reportes/comun/actualizaciones.js';
 import { delUsuario, otrosReportesEnCurso, type OtroReporteEnCurso } from '../reportes/comun/turno-pais.js';
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
 import { DatosMapaRutasService, type ActualizacionMapa, type PasoMapa } from './datos-mapa-rutas.service.js';
-import { DiagnosticoMapaRutasService } from './diagnostico-mapa-rutas.service.js';
+import { LecturasMapaRutasService } from './lecturas-mapa-rutas.service.js';
 import type {
   FotoMapaRutas,
   LugarRipley,
@@ -18,10 +19,6 @@ import type {
   ZonaMapa,
 } from './interfaces/mapa-rutas.interface.js';
 
-/** Cada cuánto da señal de vida, también mientras espera a Ripley */
-const LATIDO_MS = 30_000;
-/** Cuánto vale el estado de un país antes de volver a leerlo */
-const ESTADO_MS = 1000;
 /** Los métodos de entrega cuyos servicios se cruzan con las rutas */
 const METODOS_SERVICIOS = ['DP'];
 
@@ -63,13 +60,22 @@ export interface Leido {
 export class ActualizadorMapaRutasService {
   private readonly logger = new Logger(ActualizadorMapaRutasService.name);
   private readonly enMarcha = new Map<string, { cancelar: string | null; corrida?: Promise<void> }>();
-  private readonly estados = new Map<string, { hasta: number; promesa: Promise<EstadoPaisMapa> }>();
+  /** Lo del país, igual para todos: muchos paneles preguntando a la vez son una sola lectura */
+  private readonly estados = new EstadoPorPais<EstadoPaisMapa>(async (pais) => {
+    const [enCurso, ultima, version, otros] = await Promise.all([
+      this.datos.enCurso(pais),
+      this.datos.ultima(pais),
+      this.datos.versionFoto(pais),
+      otrosReportesEnCurso(this.supabase.admin, pais, 'rutas'),
+    ]);
+    return { enCurso, ultima, version, otros };
+  });
 
   constructor(
     private readonly configuracion: ConfiguracionMapaRutasService,
     private readonly datos: DatosMapaRutasService,
     private readonly rutas: RutasService,
-    private readonly diagnostico: DiagnosticoMapaRutasService,
+    private readonly lecturas: LecturasMapaRutasService,
     private readonly contexto: ContextoPeticion,
     private readonly supabase: SupabaseService,
   ) {}
@@ -94,7 +100,9 @@ export class ActualizadorMapaRutasService {
     if (code) {
       const configurado = configurados.find((o) => o.code === code);
       if (!configurado)
-        throw new BadRequestException(`El OPL ${code} no está en la configuración del mapa: búscalo en «Rutas por OPL».`);
+        throw new BadRequestException(
+          `El OPL ${code} no está en la configuración del mapa: búscalo en «Rutas por OPL».`,
+        );
       objetivo = [configurado];
     } else if (que.grupos?.length) {
       const elegidos = todos.filter((g) => que.grupos!.includes(g.id));
@@ -114,7 +122,7 @@ export class ActualizadorMapaRutasService {
       errores: 0,
     }));
     const a = await this.datos.crear(pais, usuario, { opl: code ? objetivo[0].code : null, grupos }, pasos);
-    this.estados.delete(pais);
+    this.estados.olvidar(pais);
     const marcha: { cancelar: string | null; corrida?: Promise<void> } = { cancelar: null };
     this.enMarcha.set(a.id, marcha);
     marcha.corrida = this.correr(a, usuario, objetivo, pasos);
@@ -127,48 +135,19 @@ export class ActualizadorMapaRutasService {
   }
 
   async cancelar(pais: string, id: string, usuario: UsuarioAutenticado) {
-    const a = await this.datos.enCurso(pais);
-    if (!a || a.id !== id) throw new BadRequestException('Esa actualización ya no está en curso.');
-    const propia = this.enMarcha.get(id);
-    if (!propia) {
-      if (
-        a.usuarioEmail &&
-        a.usuarioEmail !== usuario.email &&
-        Date.now() - new Date(a.latido ?? a.inicio).getTime() < LATIDO_MS * 2
-      )
-        throw new ForbiddenException('La está corriendo otro servidor: espera a que termine.');
-      await this.datos.terminar(id, 'cancelada', `Cancelada por ${usuario.email ?? 'alguien'}.`);
-    } else propia.cancelar = usuario.email ?? 'alguien';
-    this.estados.delete(pais);
-    return { cancelada: true };
+    const r = await cancelarActualizacion(this.datos, this.enMarcha, pais, id, usuario);
+    this.estados.olvidar(pais);
+    return r;
   }
 
   async estado(pais: string, usuarioId: string): Promise<EstadoMapaRutas> {
-    const { otros, ...resto } = await this.estadoDelPais(pais);
+    const { otros, ...resto } = await this.estados.leer(pais);
     return { ...resto, otroReporte: delUsuario(otros, usuarioId) };
   }
 
   /** El del país leído ahora (sin la caché de 1 s): lo empuja «en vivo» */
   delPaisAhora(pais: string): Promise<EstadoPaisMapa> {
-    this.estados.delete(pais);
-    return this.estadoDelPais(pais);
-  }
-
-  private estadoDelPais(pais: string): Promise<EstadoPaisMapa> {
-    const guardado = this.estados.get(pais);
-    if (guardado && guardado.hasta > Date.now()) return guardado.promesa;
-    const promesa = (async () => {
-      const [enCurso, ultima, version, otros] = await Promise.all([
-        this.datos.enCurso(pais),
-        this.datos.ultima(pais),
-        this.datos.versionFoto(pais),
-        otrosReportesEnCurso(this.supabase.admin, pais, 'rutas'),
-      ]);
-      return { enCurso, ultima, version, otros };
-    })();
-    this.estados.set(pais, { hasta: Date.now() + ESTADO_MS, promesa });
-    promesa.catch(() => this.estados.delete(pais));
-    return promesa;
+    return this.estados.leerAhora(pais);
   }
 
   /** La actualización en sí, con la identidad (y el token de Ripley) de quien la lanzó */
@@ -190,7 +169,7 @@ export class ActualizadorMapaRutasService {
               return this.datos
                 .latir(a.id, { hechas, total: pasos.reduce((n, p) => n + p.total, 0), actual: opl.nombre, pasos })
                 .then((sigue) => {
-                  this.estados.delete(a.pais);
+                  this.estados.olvidar(a.pais);
                   return sigue && !cancelada();
                 });
             }),
@@ -216,7 +195,9 @@ export class ActualizadorMapaRutasService {
         await this.datos.terminar(
           a.id,
           'terminada',
-          fallaron ? `${fallaron} ${fallaron === 1 ? 'OPL no se pudo leer entero' : 'OPL no se pudieron leer enteros'}.` : null,
+          fallaron
+            ? `${fallaron} ${fallaron === 1 ? 'OPL no se pudo leer entero' : 'OPL no se pudieron leer enteros'}.`
+            : null,
         );
       } catch (e) {
         this.logger.error(`Rutas del mapa de ${a.pais}: ${(e as Error).message}`);
@@ -224,7 +205,7 @@ export class ActualizadorMapaRutasService {
       } finally {
         clearInterval(latido);
         this.enMarcha.delete(a.id);
-        this.estados.delete(a.pais);
+        this.estados.olvidar(a.pais);
       }
     });
   }
@@ -243,7 +224,13 @@ export class ActualizadorMapaRutasService {
       fresco = await this.configuracion.refrescarZonas(a.pais, opl);
     } catch (e) {
       paso.errores = paso.total || 1;
-      return { opl, zonas: opl.zonas, rutas: [], fallidas: opl.zonas.map((z) => z.mainZone), error: (e as Error).message };
+      return {
+        opl,
+        zonas: opl.zonas,
+        rutas: [],
+        fallidas: opl.zonas.map((z) => z.mainZone),
+        error: (e as Error).message,
+      };
     }
     const zonas = opl.elegidas ? fresco.zonas.filter((z) => opl.elegidas!.includes(z.mainZone)) : fresco.zonas;
     paso.total = zonas.length;
@@ -279,16 +266,16 @@ export class ActualizadorMapaRutasService {
     const couriers = leidos.map((l) => l.opl.id).filter((id): id is string => !!id);
     if (!couriers.length || !leidos.some((l) => l.rutas.length)) return;
     try {
-      const { filas, consultas } = await this.diagnostico.servicios(couriers, pais, METODOS_SERVICIOS);
+      const { filas, consultas } = await this.lecturas.servicios(couriers, pais, METODOS_SERVICIOS);
       const porRuta = new Map<string, Set<string>>();
       for (const f of filas) {
         if (!porRuta.has(f.id)) porRuta.set(f.id, new Set());
         porRuta.get(f.id)!.add(f.typeOfService);
       }
-      for (const l of leidos)
-        for (const r of l.rutas) r.servicios = [...(porRuta.get(r.mainRoute) ?? [])].sort();
+      for (const l of leidos) for (const r of l.rutas) r.servicios = [...(porRuta.get(r.mainRoute) ?? [])].sort();
       const fallidas = consultas.filter((c) => c.error).length;
-      if (fallidas) avisos.push(`No se pudieron leer los servicios de ${fallidas} de ${consultas.length} tipos de servicio.`);
+      if (fallidas)
+        avisos.push(`No se pudieron leer los servicios de ${fallidas} de ${consultas.length} tipos de servicio.`);
     } catch (e) {
       avisos.push(`No se pudieron leer los tipos de servicio: ${(e as Error).message}`);
     }
@@ -361,11 +348,14 @@ export class ActualizadorMapaRutasService {
     let conocidos: Record<string, LugarRipley> = previa?.lugares ?? {};
     for (const fresca of [false, true]) {
       if (!ids.some((id) => !conocidos[id])) break;
-      const geografia = await this.diagnostico.geografiaGuardada(pais, fresca);
+      const geografia = await this.lecturas.geografiaGuardada(pais, fresca);
       conocidos = {
         ...conocidos,
         ...Object.fromEntries(
-          geografia.map((d) => [d.id, { region: d.region, provincia: d.provincia, distrito: d.distrito, identifier: d.identifier }]),
+          geografia.map((d) => [
+            d.id,
+            { region: d.region, provincia: d.provincia, distrito: d.distrito, identifier: d.identifier },
+          ]),
         ),
       };
     }

@@ -20,12 +20,6 @@ export class TareasController {
     return this.tareas.tablero(query);
   }
 
-  /** GET /tareas/equipo → los usuarios que pueden ser responsables */
-  @Get('equipo')
-  async equipo() {
-    return this.tareas.equipo();
-  }
-
   /** GET /tareas/:id */
   @Get(':id')
   async detalle(@Param('id', ParseUUIDPipe) id: string) {

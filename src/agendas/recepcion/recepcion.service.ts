@@ -76,31 +76,6 @@ export class RecepcionService {
     private readonly contexto: ContextoPeticion,
   ) {}
 
-  // ---------- Paso 1: catálogo de servicios ----------
-
-  /**
-   * Los tipos de servicio del país.
-   *
-   * El apartado lo pide al abrirse porque cada agenda referencia su servicio
-   * por id interno y lo que se lee en pantalla es el código: "SE", "RC".
-   *
-   * Va sin `maxOcurrence` ni `slackDays` a propósito —son parámetros de
-   * despacho y aquí no dicen nada— y sin el bloque `user`, que trae el correo
-   * de quien tocó el registro por última vez.
-   */
-  async listarServicios(pais = 'PE') {
-    const servicios = await this.catalogos.servicios(pais);
-
-    return servicios.map((s) => ({
-      id: s.id,
-      code: s.code,
-      descripcion: s.description ?? '',
-      activo: s.isActive ?? null,
-      grupo: s.serviceGroup ?? null,
-      enCheckout: s.enabledForCheckout ?? null,
-    }));
-  }
-
   // ---------- Paso 2: la oficina que recepciona ----------
 
   /**

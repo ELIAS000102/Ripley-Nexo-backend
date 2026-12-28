@@ -1,13 +1,10 @@
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import { SupabaseService } from '../nucleo/supabase/supabase.service.js';
-import { esDuplicado, falloSupabase, faltaTabla } from '../nucleo/supabase/errores.js';
-import { asegurarTurnoDelPais } from '../reportes/comun/turno-pais.js';
+import { falloSupabase, faltaTabla } from '../nucleo/supabase/errores.js';
+import { TablaActualizaciones } from '../reportes/comun/actualizaciones.js';
 import type { FotoMapaRutas } from './interfaces/mapa-rutas.interface.js';
 
-/** Sin latido en este tiempo, una actualización quedó abandonada (el backend se reinició a mitad) */
-const ABANDONADA_MS = 3 * 60_000;
-const DIAS_HISTORIAL = 30;
 export const SQL_MAPA_RUTAS =
   'Faltan las tablas del mapa de rutas en Supabase: ejecuta docs/sql/supabase/14-mapa-rutas.sql.';
 
@@ -90,106 +87,56 @@ const aActualizacion = (f: FilaActualizacion): ActualizacionMapa => ({
 export class DatosMapaRutasService {
   private readonly logger = new Logger(DatosMapaRutasService.name);
 
-  constructor(private readonly supabase: SupabaseService) {}
+  /** El turno, el latido y el historial, como los demás reportes */
+  private readonly actualizaciones: TablaActualizaciones<ActualizacionMapa, FilaActualizacion>;
+
+  constructor(private readonly supabase: SupabaseService) {
+    this.actualizaciones = new TablaActualizaciones(supabase, this.logger, {
+      tabla: 'mapa_rutas_actualizaciones',
+      reporte: 'rutas',
+      nombre: 'las rutas del mapa',
+      del: 'de las rutas del mapa',
+      sql: SQL_MAPA_RUTAS,
+      convertir: aActualizacion,
+      ocupado,
+    });
+  }
 
   /** La que está en curso en el país; una sin latido hace rato se da por abandonada */
-  async enCurso(pais: string): Promise<ActualizacionMapa | null> {
-    const { data, error } = await this.supabase.admin
-      .from('mapa_rutas_actualizaciones')
-      .select('*')
-      .eq('pais', pais)
-      .eq('estado', 'en_curso')
-      .maybeSingle();
-    if (error) {
-      if (faltaTabla(error)) return null;
-      falloSupabase(this.logger, error, 'leer la actualización en curso de las rutas del mapa');
-    }
-    if (!data) return null;
-    const a = aActualizacion(data as FilaActualizacion);
-    if (Date.now() - new Date(a.latido ?? a.inicio).getTime() > ABANDONADA_MS) {
-      await this.terminar(a.id, 'abandonada', 'El backend dejó de dar señal de vida (se reinició a mitad).');
-      return null;
-    }
-    return a;
+  enCurso(pais: string): Promise<ActualizacionMapa | null> {
+    return this.actualizaciones.enCurso(pais);
   }
 
   /** La última que terminó, bien o no */
   async ultima(pais: string): Promise<ActualizacionMapa | null> {
-    const { data, error } = await this.supabase.admin
-      .from('mapa_rutas_actualizaciones')
-      .select('*')
-      .eq('pais', pais)
-      .neq('estado', 'en_curso')
-      .order('inicio', { ascending: false })
-      .limit(1);
-    if (error) return null;
-    const fila = ((data ?? []) as FilaActualizacion[])[0];
-    return fila ? aActualizacion(fila) : null;
+    return (await this.actualizaciones.terminadas(pais, 1))[0] ?? null;
   }
 
   /** Toma el turno del país. 409 si alguien ya actualiza, o si esta persona actualiza un reporte del país */
-  async crear(
+  crear(
     pais: string,
     usuario: UsuarioAutenticado,
     parametros: ParametrosActualizacionMapa,
     pasos: PasoMapa[],
   ): Promise<ActualizacionMapa> {
-    const otra = await this.enCurso(pais);
-    if (otra) throw ocupado(otra);
-    await asegurarTurnoDelPais(this.supabase.admin, pais, 'rutas', usuario.id);
-    const ahora = new Date().toISOString();
-    const { data, error } = await this.supabase.admin
-      .from('mapa_rutas_actualizaciones')
-      .insert({
-        pais,
-        estado: 'en_curso',
-        usuario_id: usuario.id,
-        usuario_email: usuario.email ?? null,
-        inicio: ahora,
-        latido: ahora,
-        hechas: 0,
-        total: pasos.reduce((n, p) => n + p.total, 0),
-        actual: 'Leyendo las zonas de los OPL',
-        pasos,
-        parametros,
-      })
-      .select('*')
-      .single();
-    if (esDuplicado(error)) {
-      const enMarcha = await this.enCurso(pais);
-      throw enMarcha
-        ? ocupado(enMarcha)
-        : new ConflictException('Alguien acaba de empezar a actualizar las rutas del mapa. Espera a que termine.');
-    }
-    if (error || !data) falloSupabase(this.logger, error, 'empezar la actualización de las rutas del mapa', SQL_MAPA_RUTAS);
-    const limite = new Date(Date.now() - DIAS_HISTORIAL * 86_400_000).toISOString();
-    void Promise.resolve(
-      this.supabase.admin.from('mapa_rutas_actualizaciones').delete().lt('inicio', limite),
-    ).catch(() => undefined);
-    return aActualizacion(data as FilaActualizacion);
+    return this.actualizaciones.crear(pais, usuario, {
+      total: pasos.reduce((n, p) => n + p.total, 0),
+      actual: 'Leyendo las zonas de los OPL',
+      pasos,
+      parametros,
+    });
   }
 
   /** Señal de vida y avance. Devuelve si sigue en curso (alguien pudo cancelarla o darla por abandonada) */
-  async latir(
+  latir(
     id: string,
     avance: { hechas?: number; total?: number; actual?: string | null; pasos?: PasoMapa[] } = {},
   ): Promise<boolean> {
-    const { data, error } = await this.supabase.admin
-      .from('mapa_rutas_actualizaciones')
-      .update({ latido: new Date().toISOString(), ...avance })
-      .eq('id', id)
-      .eq('estado', 'en_curso')
-      .select('id');
-    if (error) return true;
-    return (data ?? []).length > 0;
+    return this.actualizaciones.latir(id, avance);
   }
 
-  async terminar(id: string, estado: Exclude<EstadoActualizacionMapa, 'en_curso'>, error?: string | null) {
-    await this.supabase.admin
-      .from('mapa_rutas_actualizaciones')
-      .update({ estado, fin: new Date().toISOString(), error: error ?? null, actual: null })
-      .eq('id', id)
-      .eq('estado', 'en_curso');
+  terminar(id: string, estado: Exclude<EstadoActualizacionMapa, 'en_curso'>, error?: string | null): Promise<void> {
+    return this.actualizaciones.terminar(id, estado, error);
   }
 
   // ───────── La foto de cada país ─────────

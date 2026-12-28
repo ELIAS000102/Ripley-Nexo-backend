@@ -26,7 +26,7 @@ import { RipleyApiError } from './ripley.errors.js';
 const PAUSA_TRAS_401_MS = 60 * 1000;
 
 /**
- * Cuánto se recuerda una simulación. Una rutina o un atajo que simulan lo
+ * Cuánto se recuerda una simulación. Un atajo o un reporte que simulan lo
  * mismo dos veces seguidas no necesitan preguntarlo dos veces; cualquier
  * escritura en el país la olvida, para no enseñar una fecha de antes del cambio.
  */

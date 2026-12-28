@@ -19,17 +19,13 @@ interface CambioRegistrado {
   fila?: FilaSecuencial;
 }
 
-/** Una petición en fila (el G12): cuántas llamadas a la vez, cuántas lleva y las lecturas que ya tiene */
+/** Una petición en fila (el G12): cuántas llamadas a la vez y las lecturas que ya tiene */
 interface FilaSecuencial {
   /** Cuántas llamadas a Ripley de la petición pueden estar en curso a la vez */
   aLaVez: number;
   activas: number;
   /** Las que esperan sitio, por orden de llegada */
   esperando: Array<() => void>;
-  /** Las que salieron de verdad a Ripley, reintentos incluidos */
-  llamadas: number;
-  /** Lo que se esperó a que se abriera la ventana del cupo de Ripley */
-  esperaMs: number;
   /** Lo ya leído (solo lecturas), para no pedirlo dos veces; puede venir de fuera y durar más que la petición */
   lecturas: Map<string, unknown>;
 }
@@ -153,8 +149,6 @@ export class ContextoPeticion {
         aLaVez: Math.max(1, Math.floor(opciones.aLaVez ?? 1)),
         activas: 0,
         esperando: [],
-        llamadas: 0,
-        esperaMs: 0,
         lecturas: opciones.lecturas ?? new Map(),
       };
     }
@@ -162,16 +156,12 @@ export class ContextoPeticion {
 
   /** Lo llama el cliente de Ripley cada vez que una llamada sale de verdad */
   contarLlamada(): void {
-    const fila = this.almacen.getStore()?.fila;
-    if (fila) fila.llamadas++;
     const medicion = this.mediciones.getStore();
     if (medicion) medicion.llamadas++;
   }
 
   /** Lo llama el cliente de Ripley cuando una llamada esperó a que se abriera la ventana del cupo */
   anotarEspera(ms: number): void {
-    const fila = this.almacen.getStore()?.fila;
-    if (fila) fila.esperaMs += ms;
     const medicion = this.mediciones.getStore();
     if (medicion) medicion.esperaMs += ms;
   }
@@ -185,11 +175,6 @@ export class ContextoPeticion {
     const medicion: Medicion = { llamadas: 0, esperaMs: 0 };
     const resultado = await this.mediciones.run(medicion, fn);
     return { resultado, ...medicion };
-  }
-
-  /** Cuántas llamadas a Ripley lleva la petición en serie (0 si no va en serie) */
-  llamadasHechas(): number {
-    return this.almacen.getStore()?.fila?.llamadas ?? 0;
   }
 
   /** Lo ya leído en esta petición en serie; `null` si no va en serie */

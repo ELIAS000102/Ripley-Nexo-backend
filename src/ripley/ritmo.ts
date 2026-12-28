@@ -1,9 +1,9 @@
 /**
  * El ritmo con el que se le habla a la API corporativa.
  *
- * Todo lo que va a Ripley —el panel, Silvana, los atajos, las rutinas— sale
+ * Todo lo que va a Ripley —el panel, Nora, los atajos, los reportes— sale
  * por el mismo cliente y desde la misma dirección del servidor, así que un
- * atajo de cuarenta ítems y una rutina a la vez son, para Ripley, una ráfaga
+ * atajo de cuarenta ítems y un reporte a la vez son, para Ripley, una ráfaga
  * de un solo origen. Un carril pone dos topes, por país y por clase de
  * petición: **cuántas a la vez** y **cuánto entre el arranque de una y la
  * siguiente**. Lo que llega de más espera su turno en orden; no se descarta.
@@ -71,11 +71,6 @@ export class Carril {
   frenar(ms: number) {
     this.libreDesde = Math.max(this.libreDesde, Date.now() + ms);
     this.despachar();
-  }
-
-  /** Cuántas esperan turno: para el log y los tests */
-  get esperando(): number {
-    return this.cola.length;
   }
 
   private despachar() {

@@ -13,7 +13,6 @@ import { AlmacenesAgenteService } from './almacenes.service.js';
 
 import { BusquedaMasivaAgenteService } from './consultas/busqueda-masiva/busqueda-masiva.service.js';
 import { CapacidadAgenteService } from './consultas/capacidad/capacidad.service.js';
-import { CapacidadTransferenciaAgenteService } from './consultas/capacidad-transferencia/capacidad-transferencia.service.js';
 import { ReporteAgenteService } from './consultas/reporte/reporte.service.js';
 import { AgendasDeAtajoService } from './edicion/capacidad/agendas-de-atajo.service.js';
 import { SimulacionAgenteService } from './consultas/simulacion/simulacion.service.js';
@@ -69,7 +68,6 @@ import { InterrupcionAgenteService } from '../seguridad/agente/interrupcion.serv
 
     // Consultas
     CapacidadAgenteService,
-    CapacidadTransferenciaAgenteService,
     ReporteAgenteService,
     TransferenciaAgenteService,
     TipoServicioAgenteService,
@@ -103,7 +101,6 @@ import { InterrupcionAgenteService } from '../seguridad/agente/interrupcion.serv
     InterrupcionAgenteService,
 
     CapacidadAgenteService,
-    CapacidadTransferenciaAgenteService,
     ReporteAgenteService,
     TransferenciaAgenteService,
     TipoServicioAgenteService,

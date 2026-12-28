@@ -3,7 +3,7 @@ import { Auditar } from '../../auditoria/decorators/auditar.decorator.js';
 import { RecepcionService } from './recepcion.service.js';
 import { BuscarRecepcionDto, ListarAgendasRecepcionDto } from './dto/buscar-recepcion.dto.js';
 import { ActualizarRecepcionBodyDto, ActualizarRecepcionQueryDto } from './dto/actualizar-recepcion.dto.js';
-import { BuscarDto, PaisDto } from '../../nucleo/dto/pais.dto.js';
+import { BuscarDto } from '../../nucleo/dto/pais.dto.js';
 
 /**
  * Endpoints de agendas de recepción.
@@ -15,12 +15,6 @@ import { BuscarDto, PaisDto } from '../../nucleo/dto/pais.dto.js';
 @Controller('agendas/recepcion')
 export class RecepcionController {
   constructor(private readonly recepcionService: RecepcionService) {}
-
-  /** GET /agendas/recepcion/servicios?pais=PE */
-  @Get('servicios')
-  async servicios(@Query() query: PaisDto) {
-    return this.recepcionService.listarServicios(query.pais);
-  }
 
   /** GET /agendas/recepcion/oficinas?q=20021&pais=PE */
   @Get('oficinas')

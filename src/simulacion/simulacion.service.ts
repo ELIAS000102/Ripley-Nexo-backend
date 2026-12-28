@@ -153,20 +153,6 @@ export class SimulacionService {
     }));
   }
 
-  /**
-   * Busca distritos por nombre en toda la región, sin exigir la provincia.
-   *
-   * Devuelve todas las coincidencias: hay nombres de distrito repetidos entre
-   * provincias, y quien llama decide si desempata o pregunta.
-   */
-  async buscarDistritosPorNombre(regionId: string, nombre: string, pais = 'PE') {
-    const buscado = nombre.trim().toLowerCase();
-
-    return (await this.listarDistritosDeRegion(regionId, pais)).filter((c) =>
-      c.nombre?.toLowerCase().includes(buscado),
-    );
-  }
-
   /** Busca un distrito (o la comuna, en Chile) en todo el árbol, sin exigir la provincia */
   private buscarComuna(region: RegionDetalle, communeId: string): Comuna {
     const encontrada = comunasDeRegion(region).find((x) => x.comuna.id === communeId);

@@ -28,20 +28,11 @@ Cubre estas áreas de la operación logística:
 
   Cada grupo tiene una base (Valle en Chile, Regular en Perú) y los eventos temporales que haga
   falta (Cyber, Navidad…) con su vigencia, y calcula cuándo se despacha lo vendido una fecha.
-- **Rutinas** — trabajo que la agente hace sola, a su hora: tareas en orden, cada una con
-  pasos de instrucciones estrictas, en los días y horas que se le den, en la hora de su país.
-  Corren con la cuenta de quien las creó, se crean apagadas y solo se activan tras una prueba
-  correcta de su última versión. Una prueba las recorre enteras sin cambiar ninguna agenda; si
-  un paso falla, la rutina se detiene y avisa, y al reanudarla se reintenta esa tarea.
-- **Notificaciones** — una campana con los avisos de las rutinas. Cada aviso lleva al chat
-  «Notificaciones», de solo lectura, donde la agente cuenta el resultado de cada paso, en su
-  propio mensaje, y el detalle de los errores.
 
 **Los datos de negocio no se guardan aquí.** Cada petición los lee en vivo de Ripley. En
 Supabase solo vive lo que es del backend: las cuentas y sus perfiles, el historial de
 cambios, las conversaciones con la agente, el token corporativo de cada usuario, cifrado,
 los grupos de lead time con sus matrices y mallas, que no vienen de Ripley sino de un Excel,
-las rutinas con su historial y sus avisos,
 y la configuración de los reportes: los grupos de tiendas del reporte ST y los CDs del reporte de los CDs.
 
 ## Quién lo usa
@@ -60,7 +51,7 @@ confirmación previa y un permiso que se apaga solo.
 - **El token corporativo de Ripley no sale del backend.** Cada usuario guarda el suyo
   cifrado; ninguna ruta lo devuelve, ni siquiera a su dueño.
 - **Lo que la agente puede tocar es una lista cerrada.** Lo que no está explícitamente
-  permitido, está prohibido. Las rutinas quedan fuera: las crea y las activa una persona.
+  permitido, está prohibido.
 - **A la API corporativa se le habla a un ritmo controlado**, por país: un tope de peticiones a
   la vez y una pausa mínima entre ellas, sin repetir lo idéntico y sin insistir con un token que
   acaba de rechazar.
@@ -114,7 +105,7 @@ para usarlo.
 | `auditoria/` | El registro de cambios |
 | `agendas/`, `configuracion/`, `reportes/`, `simulacion/`, `lead_time/` | Las áreas de la operación |
 | `agente/`, `agente-v3/` | Lo que la agente puede consultar y cambiar, y la agente: el turno de cada mensaje y sus llamadas a Gemini |
-| `rutinas/`, `notificaciones/`, `chats/` | Las rutinas guardadas (hoy no corren), los avisos y las conversaciones |
+| `chats/`, `limpieza/` | Las conversaciones, y el borrado diario de lo que caducó (2 meses de mensajes y de auditoría) |
 
 ## Documentación
 

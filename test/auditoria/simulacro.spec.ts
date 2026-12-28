@@ -30,7 +30,7 @@ import type { TokenRipleyService } from '../../src/ripley/token/token-ripley.ser
  * El simulacro: una petición que recorre todo como si fuera de verdad, pero
  * sin escribir nada en Ripley.
  *
- * Es lo que permitirá probar una rutina sin tocar ninguna agenda, así que lo
+ * Es lo que permite probar un cambio sin tocar ninguna agenda, así que lo
  * que se fija aquí es lo que no puede fallar: que **ninguna escritura salga**,
  * que las lecturas sí —también las que van por POST—, que la respuesta diga
  * que fue un simulacro, y que una petición en simulacro no contagie a otra que
@@ -80,7 +80,7 @@ class ControladorDePrueba {
     return [1, 2, 3];
   }
 
-  /** Una respuesta que no habla de Ripley, como el aviso de un paso de una rutina */
+  /** Una respuesta que no habla de Ripley, como un flujo de eventos */
   @SinMarcaSimulacro()
   @Post('aviso')
   aviso() {

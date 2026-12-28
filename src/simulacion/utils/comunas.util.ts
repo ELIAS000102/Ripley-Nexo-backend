@@ -25,8 +25,3 @@ export function comunasDeRegion(region: RegionDetalle): ComunaDeRegion[] {
   for (const c of region.communes ?? []) sumar(c, null);
   return todas;
 }
-
-/** La región no tiene provincias, solo comunas (Chile) */
-export function regionSinProvincias(region: RegionDetalle): boolean {
-  return !(region.provinces ?? []).length && !!(region.communes ?? []).length;
-}

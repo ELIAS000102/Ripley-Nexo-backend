@@ -12,7 +12,7 @@ import type { TokenRipleyService } from '../../src/ripley/token/token-ripley.ser
  * El ritmo hacia la API corporativa.
  *
  * Todo sale del mismo servidor, así que para Ripley un atajo de cuarenta ítems
- * y una rutina a la vez son una ráfaga de un solo origen. Lo que se fija aquí:
+ * y un reporte a la vez son una ráfaga de un solo origen. Lo que se fija aquí:
  * que nunca haya más peticiones a la vez de las permitidas ni arranquen más
  * seguidas de lo permitido, que lo idéntico no se pida dos veces, que un token
  * rechazado no se siga mandando, y que si Ripley pide frenar se le haga caso.
@@ -152,7 +152,7 @@ describe('El cliente de Ripley, con ritmo', () => {
   });
 
   it('una simulación recordada se suelta sola al caducar', async () => {
-    const { servicio, http } = montar();
+    const { servicio } = montar();
     const { simulaciones } = servicio as unknown as { simulaciones: Map<string, unknown> };
     vi.useFakeTimers();
     try {

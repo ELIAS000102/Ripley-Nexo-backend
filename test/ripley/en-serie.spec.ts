@@ -65,14 +65,15 @@ describe('Las llamadas a Ripley en serie', () => {
 
   it('no repite una lectura que ya hizo, y cuenta solo las que salieron', async () => {
     const { ripley, contexto, vuelo } = armar();
-    const llamadas = await contexto.ejecutar(async () => {
+    const { llamadas } = await contexto.ejecutar(async () => {
       contexto.identificarUsuario('u', 'u@r.pe');
       contexto.activarSecuencial();
-      await ripley.get('/ruta/zonas', 'PE', { courier: '1' });
-      const segunda = await ripley.get<{ ruta: string }>('/ruta/zonas', 'PE', { courier: '1' });
-      expect(segunda.ruta).toBe('zonas');
-      await ripley.get('/ruta/zonas', 'PE', { courier: '2' });
-      return contexto.llamadasHechas();
+      return contexto.medir(async () => {
+        await ripley.get('/ruta/zonas', 'PE', { courier: '1' });
+        const segunda = await ripley.get<{ ruta: string }>('/ruta/zonas', 'PE', { courier: '1' });
+        expect(segunda.ruta).toBe('zonas');
+        await ripley.get('/ruta/zonas', 'PE', { courier: '2' });
+      });
     });
     expect(vuelo.orden).toEqual(['zonas', 'zonas']);
     expect(llamadas).toBe(2);
@@ -85,8 +86,7 @@ describe('Las llamadas a Ripley en serie', () => {
       contexto.ejecutar(async () => {
         contexto.identificarUsuario('u', 'u@r.pe');
         contexto.activarSecuencial({ lecturas });
-        await ripley.get('/ruta/agendas', 'PE', { oficina: '20027' });
-        return contexto.llamadasHechas();
+        return (await contexto.medir(() => ripley.get('/ruta/agendas', 'PE', { oficina: '20027' }))).llamadas;
       });
     expect(await tabla()).toBe(1);
     expect(await tabla()).toBe(0);

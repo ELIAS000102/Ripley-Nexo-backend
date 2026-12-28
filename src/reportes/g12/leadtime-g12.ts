@@ -30,8 +30,6 @@ import type {
  * Además, etapa por etapa, la fecha teórica y la del recorrido del simulador.
  */
 
-export const ESTADOS_LEAD_TIME_G12: EstadoLeadTimeG12[] = ['ok', 'atraso', 'adelanto', 'sin_fecha', 'sin_teorica'];
-
 export const conteoVacio = (): Record<EstadoLeadTimeG12, number> => ({
   ok: 0,
   atraso: 0,

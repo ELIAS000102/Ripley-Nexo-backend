@@ -3,7 +3,7 @@ import { Auditar } from '../../../auditoria/decorators/auditar.decorator.js';
 import { OplService } from './opl.service.js';
 import { ListarAgendasDto, ListarServiciosDto, ListarZonasDto } from './dto/buscar-opl.dto.js';
 import { ActualizarServicioDto } from './dto/actualizar-servicio.dto.js';
-import { BuscarDto, PaisDto } from '../../../nucleo/dto/pais.dto.js';
+import { BuscarDto } from '../../../nucleo/dto/pais.dto.js';
 
 /**
  * Catálogos en cascada (canal → OPL → zona → agenda) y edición de los servicios
@@ -12,12 +12,6 @@ import { BuscarDto, PaisDto } from '../../../nucleo/dto/pais.dto.js';
 @Controller('configuracion/tipo-servicio/opl')
 export class OplController {
   constructor(private readonly oplService: OplService) {}
-
-  /** GET .../canales?pais=CL */
-  @Get('canales')
-  async canales(@Query() query: PaisDto) {
-    return this.oplService.listarCanales(query.pais);
-  }
 
   /** GET .../buscar?q=1088&pais=CL */
   @Get('buscar')

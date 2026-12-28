@@ -434,38 +434,6 @@ describe('Guardar un día', () => {
   });
 });
 
-describe('El catálogo de servicios', () => {
-  it('va sin los parámetros de despacho ni el correo de quien lo editó', async () => {
-    const { servicio, catalogos } = armar([]);
-
-    vi.mocked(catalogos.servicios).mockResolvedValue([
-      {
-        id: 's-se',
-        code: 'SE',
-        description: 'Recíbelo Hoy',
-        isActive: true,
-        serviceGroup: 'Despacho prioritario',
-        enabledForCheckout: false,
-        // Lo que Ripley manda de más y aquí no pinta nada
-        maxOcurrence: 3,
-        slackDays: 0,
-        user: { email: 'alguien@ripley.com.pe' },
-      } as never,
-    ]);
-
-    const [primero] = await servicio.listarServicios('PE');
-
-    expect(primero).toEqual({
-      id: 's-se',
-      code: 'SE',
-      descripcion: 'Recíbelo Hoy',
-      activo: true,
-      grupo: 'Despacho prioritario',
-      enCheckout: false,
-    });
-  });
-});
-
 describe('La búsqueda de la oficina', () => {
   it('filtra por operador logístico y conserva el total de Ripley', async () => {
     const { servicio, catalogos } = armar([]);

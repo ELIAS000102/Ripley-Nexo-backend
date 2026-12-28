@@ -2,16 +2,10 @@ import { ConflictException, Injectable, Logger, NotFoundException } from '@nestj
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
 import { leerTodo } from '../../nucleo/supabase/leer-todo.js';
-import { esDuplicado, falloSupabase, faltaColumna, faltaTabla } from '../../nucleo/supabase/errores.js';
-import { sumarDias } from '../../nucleo/fechas.js';
-import { asegurarTurnoDelPais } from '../comun/turno-pais.js';
+import { falloSupabase, faltaTabla } from '../../nucleo/supabase/errores.js';
+import { DIAS_HISTORIAL, TablaActualizaciones } from '../comun/actualizaciones.js';
 import type { PeticionCds, ReporteCds } from './interfaces/reporte-cds.interface.js';
 
-/** Sin latido en este tiempo, una actualización quedó abandonada (el backend se reinició a mitad) */
-const ABANDONADA_MS = 3 * 60_000;
-const DIAS_HISTORIAL = 30;
-/** El día del historial se cuenta en la hora del país */
-const DESFASE: Record<string, string> = { PE: '-05:00', CL: '-03:00' };
 const SQL = 'Faltan las tablas del Reporte de CDs en Supabase: ejecuta docs/sql/supabase/11-reporte-cds.sql.';
 /**
  * Los pasos de un cambio de días del picking (clic derecho en el reporte)
@@ -127,6 +121,17 @@ const aActualizacion = (f: FilaActualizacion): ActualizacionCds => ({
   resumen: f.resumen ?? null,
 });
 
+/** El 409 de quien llega con otra en curso */
+function ocupado(a: ActualizacionCds) {
+  if (a.tipo === 'cambio')
+    return new ConflictException(
+      `${a.usuarioEmail ?? 'Otra persona'} está cambiando días del picking de los CDs de ${a.pais} (${a.hechas} de ${a.total}). Cuando termine, podrás actualizar.`,
+    );
+  return new ConflictException(
+    `${a.usuarioEmail ?? 'Otra persona'} está actualizando el Reporte de CDs de ${a.pais} (${a.hechas} de ${a.total} agendas). Cuando termine, lo verás aquí.`,
+  );
+}
+
 /**
  * Lo que el Reporte de CDs guarda en Supabase, como el ST:
  * - `cds_actualizaciones`: quién actualiza, cuánto lleva y cómo terminó. Una a
@@ -140,27 +145,24 @@ const aActualizacion = (f: FilaActualizacion): ActualizacionCds => ({
 export class DatosCdsService {
   private readonly logger = new Logger(DatosCdsService.name);
 
-  constructor(private readonly supabase: SupabaseService) {}
+  /** El turno, el latido y el historial, como los demás reportes */
+  private readonly actualizaciones: TablaActualizaciones<ActualizacionCds, FilaActualizacion>;
+
+  constructor(private readonly supabase: SupabaseService) {
+    this.actualizaciones = new TablaActualizaciones(supabase, this.logger, {
+      tabla: 'cds_actualizaciones',
+      reporte: 'cds',
+      nombre: 'el Reporte de CDs',
+      del: 'del Reporte de CDs',
+      sql: SQL,
+      convertir: aActualizacion,
+      ocupado,
+    });
+  }
 
   /** La que está en curso en el país; una sin latido hace rato se da por abandonada */
-  async enCurso(pais: string): Promise<ActualizacionCds | null> {
-    const { data, error } = await this.supabase.admin
-      .from('cds_actualizaciones')
-      .select('*')
-      .eq('pais', pais)
-      .eq('estado', 'en_curso')
-      .maybeSingle();
-    if (error) {
-      if (faltaTabla(error)) return null;
-      falloSupabase(this.logger, error, 'leer la actualización en curso del Reporte de CDs');
-    }
-    if (!data) return null;
-    const a = aActualizacion(data as FilaActualizacion);
-    if (Date.now() - new Date(a.latido ?? a.inicio).getTime() > ABANDONADA_MS) {
-      await this.terminar(a.id, 'abandonada', 'El backend dejó de dar señal de vida (se reinició a mitad).');
-      return null;
-    }
-    return a;
+  enCurso(pais: string): Promise<ActualizacionCds | null> {
+    return this.actualizaciones.enCurso(pais);
   }
 
   /**
@@ -169,15 +171,7 @@ export class DatosCdsService {
    * actualización; el cambio solo sirve para avisar cómo salió.
    */
   async ultimas(pais: string): Promise<{ ultima: ActualizacionCds | null; cambio: ActualizacionCds | null }> {
-    const { data, error } = await this.supabase.admin
-      .from('cds_actualizaciones')
-      .select('*')
-      .eq('pais', pais)
-      .neq('estado', 'en_curso')
-      .order('inicio', { ascending: false })
-      .limit(ULTIMAS);
-    if (error) return { ultima: null, cambio: null };
-    const filas = ((data ?? []) as FilaActualizacion[]).map(aActualizacion);
+    const filas = await this.actualizaciones.terminadas(pais, ULTIMAS);
     return {
       ultima: filas.find((a) => a.tipo === 'actualizacion') ?? null,
       cambio: filas.find((a) => a.tipo === 'cambio') ?? null,
@@ -189,77 +183,35 @@ export class DatosCdsService {
    * sus días), o si esta persona ya actualiza otro del mismo país. Un cambio
    * de días llega sin parámetros y con sus pasos ya armados.
    */
-  async crear(
+  crear(
     pais: string,
     usuario: UsuarioAutenticado,
     parametros: { dias: number; desde: string } | null,
     cambio?: { total: number; pasos: PasoCds[] },
   ): Promise<ActualizacionCds> {
-    const otra = await this.enCurso(pais);
-    if (otra) throw this.ocupado(otra);
-    await asegurarTurnoDelPais(this.supabase.admin, pais, 'cds', usuario.id);
-    const ahora = new Date().toISOString();
-    const { data, error } = await this.supabase.admin
-      .from('cds_actualizaciones')
-      .insert({
-        pais,
-        estado: 'en_curso',
-        usuario_id: usuario.id,
-        usuario_email: usuario.email ?? null,
-        inicio: ahora,
-        latido: ahora,
-        hechas: 0,
-        total: cambio?.total ?? 0,
-        actual: cambio ? null : 'Buscando las agendas de los CDs',
-        pasos: cambio?.pasos ?? [],
-        parametros,
-      })
-      .select('*')
-      .single();
-    if (esDuplicado(error)) {
-      const enMarcha = await this.enCurso(pais);
-      throw enMarcha
-        ? this.ocupado(enMarcha)
-        : new ConflictException('Alguien acaba de empezar a actualizar el Reporte de CDs. Espera a que termine.');
-    }
-    if (error || !data) falloSupabase(this.logger, error, 'empezar la actualización del Reporte de CDs', SQL);
-    const limite = new Date(Date.now() - DIAS_HISTORIAL * 86_400_000).toISOString();
-    void Promise.resolve(this.supabase.admin.from('cds_actualizaciones').delete().lt('inicio', limite)).catch(
-      () => undefined,
-    );
-    return aActualizacion(data as FilaActualizacion);
+    return this.actualizaciones.crear(pais, usuario, {
+      total: cambio?.total ?? 0,
+      actual: cambio ? null : 'Buscando las agendas de los CDs',
+      pasos: cambio?.pasos ?? [],
+      parametros,
+    });
   }
 
   /** Señal de vida y avance. Devuelve si sigue en curso (alguien pudo cancelarla o darla por abandonada) */
-  async latir(
+  latir(
     id: string,
     avance: { hechas?: number; total?: number; actual?: string | null; pasos?: PasoCds[] } = {},
   ): Promise<boolean> {
-    const { data, error } = await this.supabase.admin
-      .from('cds_actualizaciones')
-      .update({ latido: new Date().toISOString(), ...avance })
-      .eq('id', id)
-      .eq('estado', 'en_curso')
-      .select('id');
-    if (error) return true;
-    return (data ?? []).length > 0;
+    return this.actualizaciones.latir(id, avance);
   }
 
-  async terminar(
+  terminar(
     id: string,
     estado: Exclude<EstadoActualizacionCds, 'en_curso'>,
     error?: string | null,
     resumen?: ResumenPeticionesCds,
-  ) {
-    const cambio = { estado, fin: new Date().toISOString(), error: error ?? null, actual: null };
-    const r = await this.supabase.admin
-      .from('cds_actualizaciones')
-      .update(resumen ? { ...cambio, resumen } : cambio)
-      .eq('id', id)
-      .eq('estado', 'en_curso');
-    // Sin la columna (SQL sin poner al día) termina igual, sin el resumen
-    if (r?.error && resumen && faltaColumna(r.error))
-      await this.supabase.admin.from('cds_actualizaciones').update(cambio).eq('id', id).eq('estado', 'en_curso');
+  ): Promise<void> {
+    return this.actualizaciones.terminar(id, estado, error, resumen);
   }
 
   // ───────── El historial: las actualizaciones y sus peticiones ─────────
@@ -294,24 +246,15 @@ export class DatosCdsService {
 
   /** Las actualizaciones del país, las últimas primero; con `dia`, solo las de ese día (hora del país) */
   async historial(pais: string, filtro: { dia?: string; limite?: number } = {}): Promise<ActualizacionCds[]> {
-    let consulta = this.supabase.admin.from('cds_actualizaciones').select('*').eq('pais', pais);
-    if (filtro.dia) {
-      const desfase = DESFASE[pais] ?? DESFASE.PE;
-      consulta = consulta
-        .gte('inicio', `${filtro.dia}T00:00:00${desfase}`)
-        .lt('inicio', `${sumarDias(filtro.dia, 1)}T00:00:00${desfase}`);
-    }
-    const { data, error } = await consulta.order('inicio', { ascending: false }).limit(filtro.limite ?? 60);
-    if (error) {
-      if (faltaTabla(error)) return [];
-      falloSupabase(this.logger, error, 'leer el historial del Reporte de CDs');
-    }
     // Los cambios de días no tienen peticiones que ver: no van al historial
-    return ((data ?? []) as FilaActualizacion[]).map(aActualizacion).filter((a) => a.tipo === 'actualizacion');
+    return (await this.actualizaciones.historial(pais, filtro)).filter((a) => a.tipo === 'actualizacion');
   }
 
   /** Una actualización con todas sus peticiones, en orden */
-  async actualizacion(pais: string, id: string): Promise<{ actualizacion: ActualizacionCds; peticiones: PeticionCds[] }> {
+  async actualizacion(
+    pais: string,
+    id: string,
+  ): Promise<{ actualizacion: ActualizacionCds; peticiones: PeticionCds[] }> {
     const { data, error } = await this.supabase.admin
       .from('cds_actualizaciones')
       .select('*')
@@ -385,15 +328,5 @@ export class DatosCdsService {
       .maybeSingle();
     if (error) return null;
     return (data as { generado?: string } | null)?.generado ?? null;
-  }
-
-  private ocupado(a: ActualizacionCds) {
-    if (a.tipo === 'cambio')
-      return new ConflictException(
-        `${a.usuarioEmail ?? 'Otra persona'} está cambiando días del picking de los CDs de ${a.pais} (${a.hechas} de ${a.total}). Cuando termine, podrás actualizar.`,
-      );
-    return new ConflictException(
-      `${a.usuarioEmail ?? 'Otra persona'} está actualizando el Reporte de CDs de ${a.pais} (${a.hechas} de ${a.total} agendas). Cuando termine, lo verás aquí.`,
-    );
   }
 }

@@ -164,13 +164,6 @@ export class LeadTimeController {
     return { grupo, ...(await this.servicio(grupo).actual(grupo, mallaDe(query))) };
   }
 
-  /** GET /grupos-leadtime/:id/historial[?tipo=evento&nombre=Cyber] → las últimas cargas */
-  @Get(':id/historial')
-  async historial(@Param('id', ParseUUIDPipe) id: string, @Query() query: VersionDto) {
-    const grupo = await this.grupos.obtener(id);
-    return this.servicio(grupo).historial(grupo, mallaDe(query));
-  }
-
   /** GET /grupos-leadtime/:id/calcular?codigo=4014&fecha=2026-10-12[&tipo=evento&nombre=Cyber] */
   @Get(':id/calcular')
   async calcular(@Param('id', ParseUUIDPipe) id: string, @Query() query: CalcularDto) {

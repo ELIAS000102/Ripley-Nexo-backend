@@ -3,7 +3,6 @@ import { ModuleRef } from '@nestjs/core';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { SupabaseService } from '../nucleo/supabase/supabase.service.js';
 import { faltaFuncion } from '../nucleo/supabase/errores.js';
-import { BusEnVivo } from './bus-en-vivo.js';
 import { armarFuentes, type FuenteEnVivo, type ReporteEnVivo } from './fuentes-en-vivo.js';
 
 /** El canal privado de Realtime por el que la base avisa de cada cambio (13-en-vivo.sql) */
@@ -72,26 +71,22 @@ export class EnVivoService implements OnApplicationBootstrap, OnModuleDestroy {
   private temas: Tema[] = [];
   private tic: ReturnType<typeof setInterval> | null = null;
   private canal: RealtimeChannel | null = null;
-  private dejarDeEscuchar: (() => void) | null = null;
   /** Si los avisos de la base llegan: se confirma con una prueba de ida y vuelta al suscribirse */
   private avisosActivos = false;
 
   constructor(
     private readonly supabase: SupabaseService,
     private readonly modulos: ModuleRef,
-    private readonly bus: BusEnVivo,
   ) {}
 
   onApplicationBootstrap(): void {
     this.usarFuentes(armarFuentes(this.modulos));
-    this.dejarDeEscuchar = this.bus.escuchar(({ usuarioId, evento, datos }) => this.enviarA(usuarioId, evento, datos));
     // En las pruebas no se abre ninguna conexión
     if (!process.env.VITEST && process.env.EN_VIVO !== 'no') this.escucharLaBase();
   }
 
   onModuleDestroy(): void {
     this.pararTic();
-    this.dejarDeEscuchar?.();
     if (this.canal) void this.supabase.admin.removeChannel(this.canal).catch(() => undefined);
     this.canal = null;
   }
@@ -101,10 +96,6 @@ export class EnVivoService implements OnApplicationBootstrap, OnModuleDestroy {
     this.temas = fuentes.flatMap((fuente) =>
       fuente.paises.map((pais) => ({ fuente, pais, proxima: 0, leyendo: false, otraVez: false })),
     );
-  }
-
-  get conAvisos(): boolean {
-    return this.avisosActivos;
   }
 
   get conectados(): number {

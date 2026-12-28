@@ -5,7 +5,6 @@ import { RipleyHttpService } from '../../../ripley/ripley-http.service.js';
 import { ActualizarServicioDto } from './dto/actualizar-servicio.dto.js';
 import { ListarServiciosDto } from './dto/buscar-opl.dto.js';
 import {
-  CatalogoResponse,
   ContextoAgenda,
   ListaServiciosResponse,
   MainScheduleRow,
@@ -24,29 +23,11 @@ import {
 export class OplService {
   private readonly logger = new Logger(OplService.name);
 
-  /** Identificador del catálogo de canales de venta */
-  private readonly CATALOGO_CANALES = 'channel_sales';
-
   constructor(
     private readonly ripley: RipleyHttpService,
     private readonly catalogos: CatalogosRipleyService,
     private readonly contexto: ContextoPeticion,
   ) {}
-
-  // ---------- Paso 1: canales de venta ----------
-
-  /** Catálogo de canales: POS, TVI... */
-  async listarCanales(pais = 'PE') {
-    const catalogo = await this.ripley.get<CatalogoResponse>(this.ripley.endpoint('catalogs'), pais, {
-      q: this.CATALOGO_CANALES,
-      takeFirst: 1,
-    });
-
-    return (catalogo?.parameters ?? []).map((p) => ({
-      id: p.id,
-      label: p.label,
-    }));
-  }
 
   // ---------- Paso 2: búsqueda de OPL ----------
 

@@ -59,11 +59,6 @@ const codigo = (v: unknown) =>
   String(v ?? '')
     .trim()
     .replace(/\.0+$/, '');
-function entero(v: unknown, min: number, max: number): number | null {
-  if (v === null || v === undefined || v === '') return null;
-  const n = Number(v);
-  return Number.isInteger(n) && n >= min && n <= max ? n : NaN;
-}
 
 /** Lo que llega (del panel o de un Excel), limpio y comprobado. Los errores dicen dónde */
 export function normalizarConfiguracionSt(entrada: unknown): { configuracion: ConfiguracionSt; errores: string[] } {

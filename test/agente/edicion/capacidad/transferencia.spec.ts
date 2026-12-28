@@ -2,15 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TransferenciaAgendasService } from '../../../../src/agendas/transferencia/transferencia-agendas.service.js';
 import type { ContextoAgenteService } from '../../../../src/agente/contexto.service.js';
 import type { ContextoPeticion } from '../../../../src/nucleo/contexto/contexto-peticion.service.js';
-import { CapacidadTransferenciaAgenteService } from '../../../../src/agente/consultas/capacidad-transferencia/capacidad-transferencia.service.js';
 import { EditarCapacidadAgenteService } from '../../../../src/agente/edicion/capacidad/capacidad.service.js';
 import { hoyEnPais, sumarDias } from '../../../../src/nucleo/fechas.js';
 import { almacenesDePrueba } from '../../../fixtures/almacenes.js';
 
 /**
- * La capacidad de transferencia vista por el agente: por origen, por destino o
- * por los dos; agrupada por origen con el destino en cada agenda —que es lo que
- * se encadena a otro paso—, y su edición con las reglas de siempre.
+ * Editar la capacidad de transferencia desde el agente: por origen, por destino
+ * o por los dos, con las reglas de siempre.
  */
 
 const HOY = hoyEnPais('PE');
@@ -67,69 +65,8 @@ function armar(agendas = [ST, SG, PICKIT], sinDatos: string[] = []) {
     })),
     guardarDia: vi.fn().mockResolvedValue({}),
   } as unknown as TransferenciaAgendasService;
-  return { transferencias, consulta: new CapacidadTransferenciaAgenteService(transferencias) };
+  return { transferencias };
 }
-
-describe('Consultar la capacidad de transferencia', () => {
-  it('agrupa por origen, con el destino en cada agenda y el código delante', async () => {
-    const { consulta } = armar();
-
-    const r = await consulta.consultar({ destino: '20021, pickit', dias: 3 });
-
-    expect(r.origenes.map((o) => [o.origen, o.agendas.map((a) => [a.destino, a.servicio])])).toEqual([
-      [
-        '20026 - Ripley Fulfillment',
-        [
-          ['20021 - Chorrillos', 'ST'],
-          ['PICKIT', 'RT'],
-        ],
-      ],
-      ['20096 - CD Aldeas', [['20021 - Chorrillos', 'SG']]],
-    ]);
-  });
-
-  it('los días van normalizados como la capacidad: disponible, uso y primer día con cupo', async () => {
-    const { consulta } = armar([ST]);
-
-    const r = await consulta.consultar({ origen: '20026', dias: 3 });
-    const a = r.origenes[0].agendas[0];
-
-    expect(a.dias[0]).toEqual({ fecha: HOY, activo: true, asignado: 190, ocupado: 4, disponible: 186, uso: 2 });
-    expect(a.dias[1]).toMatchObject({ disponible: 0, uso: 100 });
-    expect(a.primerDiaDisponible).toBe(HOY);
-  });
-
-  it('los varios orígenes y destinos pasan partidos a la búsqueda', async () => {
-    const { consulta, transferencias } = armar([ST]);
-
-    await consulta.consultar({ origen: '20026 20096', destino: '20021, 20048' });
-
-    expect(transferencias.agendasDeVarios).toHaveBeenCalledWith(['20026', '20096'], ['20021', '20048'], 'PE');
-  });
-
-  it('filtra por servicio exacto', async () => {
-    const { consulta } = armar();
-
-    const r = await consulta.consultar({ destino: '20021', servicio: 'sg' });
-
-    expect(r.origenes.flatMap((o) => o.agendas.map((a) => a.servicio))).toEqual(['SG']);
-  });
-
-  it('sin origen ni destino, lo dice', async () => {
-    const { consulta } = armar();
-
-    await expect(consulta.consultar({})).rejects.toThrow(/origen.*destino/);
-  });
-
-  it('una agenda sin días se cuenta en sinDatos', async () => {
-    const { consulta, transferencias } = armar([ST]);
-    vi.mocked(transferencias.diasDeLaAgenda).mockResolvedValue([]);
-
-    const r = await consulta.consultar({ origen: '20026' });
-
-    expect(r.sinDatos).toEqual(['ST - Agenda ST a1 → 20021 - Chorrillos: sin capacidades configuradas']);
-  });
-});
 
 describe('Editar la capacidad de transferencia', () => {
   function editor(agendas = [ST, PICKIT]) {

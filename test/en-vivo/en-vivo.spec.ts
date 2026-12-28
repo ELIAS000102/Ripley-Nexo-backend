@@ -2,7 +2,6 @@ import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleRef } from '@nestjs/core';
 import type { SupabaseService } from '../../src/nucleo/supabase/supabase.service.js';
-import { BusEnVivo } from '../../src/en-vivo/bus-en-vivo.js';
 import {
   EN_CURSO_SIN_AVISOS_MS,
   EnVivoService,
@@ -10,7 +9,6 @@ import {
   REPASO_SIN_AVISOS_MS,
 } from '../../src/en-vivo/en-vivo.service.js';
 import type { FuenteEnVivo } from '../../src/en-vivo/fuentes-en-vivo.js';
-import { NotificacionesService } from '../../src/notificaciones/notificaciones.service.js';
 
 /**
  * Nexo en vivo: el backend lee una vez y empuja a todos los paneles lo que
@@ -29,7 +27,7 @@ function panel(usuarioId = 'u1') {
 }
 
 function servicio(fuentes: FuenteEnVivo[]) {
-  const s = new EnVivoService({} as SupabaseService, {} as ModuleRef, new BusEnVivo());
+  const s = new EnVivoService({} as SupabaseService, {} as ModuleRef);
   s.usarFuentes(fuentes);
   return s;
 }
@@ -213,23 +211,6 @@ describe('Nexo en vivo', () => {
     await avanzar(JUNTAR_MS + 300);
     expect(bien.estados()).toHaveLength(2);
   });
-
-  it('una notificación nueva le llega al momento solo a su dueño', async () => {
-    const bus = new BusEnVivo();
-    const s = new EnVivoService({} as SupabaseService, {} as ModuleRef, bus);
-    s.usarFuentes([]);
-    bus.escuchar(({ usuarioId, evento }) => s.enviarA(usuarioId, evento));
-    const ana = panel('ana');
-    const beto = panel('beto');
-    s.suscribir(ana.suscriptor);
-    s.suscribir(beto.suscriptor);
-
-    const insert = vi.fn(async () => ({ error: null }));
-    const supabase = { admin: { from: () => ({ insert }) } } as unknown as SupabaseService;
-    await new NotificacionesService(supabase, bus).avisar('ana', { tipo: 'x', titulo: 't', mensaje: 'm' });
-    expect(ana.eventos.map((e) => e.evento)).toContain('avisos');
-    expect(beto.eventos.map((e) => e.evento)).not.toContain('avisos');
-  });
 });
 
 describe('GET /en-vivo', () => {
@@ -239,7 +220,7 @@ describe('GET /en-vivo', () => {
   it('abre un text/event-stream, escribe los eventos y se suelta al cerrarse', async () => {
     const { EnVivoController, LATIDO_MS, DURACION_MS } = await import('../../src/en-vivo/en-vivo.controller.js');
     const { EventEmitter } = await import('node:events');
-    const s = new EnVivoService({} as SupabaseService, {} as ModuleRef, new BusEnVivo());
+    const s = new EnVivoService({} as SupabaseService, {} as ModuleRef);
     s.usarFuentes([]);
     const req = new EventEmitter();
     const escrito: string[] = [];
@@ -260,8 +241,8 @@ describe('GET /en-vivo', () => {
     expect(escrito.join('')).toContain('event: hola\ndata: {"avisos":false}\n\n');
     expect(s.conectados).toBe(1);
 
-    s.enviarA('ana', 'avisos');
-    expect(escrito.at(-1)).toBe('event: avisos\ndata: {}\n\n');
+    s.enviarA('ana', 'mio');
+    expect(escrito.at(-1)).toBe('event: mio\ndata: {}\n\n');
     await avanzar(LATIDO_MS);
     expect(escrito.at(-1)).toBe(': latido\n\n');
 

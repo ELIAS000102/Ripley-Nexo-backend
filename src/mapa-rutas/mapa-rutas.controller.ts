@@ -9,8 +9,6 @@ import { ActualizadorMapaRutasService } from './actualizador-mapa-rutas.service.
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
 import { ConsultaMapaRutasService } from './consulta-mapa-rutas.service.js';
 import { DatosMapaRutasService } from './datos-mapa-rutas.service.js';
-import { DiagnosticoMapaRutasService } from './diagnostico-mapa-rutas.service.js';
-import { DiagnosticoMapaRutasDto } from './dto/diagnostico.dto.js';
 import { ActualizarMapaRutasDto, ConsultarOplMapaDto, GuardarConfiguracionMapaRutasDto } from './dto/mapa-rutas.dto.js';
 
 /**
@@ -25,7 +23,6 @@ export class MapaRutasController {
 
   constructor(
     private readonly consultas: ConsultaMapaRutasService,
-    private readonly diagnostico: DiagnosticoMapaRutasService,
     private readonly configuracion: ConfiguracionMapaRutasService,
     private readonly actualizador: ActualizadorMapaRutasService,
     private readonly datos: DatosMapaRutasService,
@@ -86,7 +83,10 @@ export class MapaRutasController {
         if (!ido) res.write(`${JSON.stringify(evento)}\n`);
     } catch (e) {
       this.logger.warn(`Rutas de ${body.opl} para el mapa: ${(e as Error).message}`);
-      if (!ido) res.write(`${JSON.stringify({ tipo: 'error', mensaje: (e as Error).message || 'No se pudieron leer sus rutas' })}\n`);
+      if (!ido)
+        res.write(
+          `${JSON.stringify({ tipo: 'error', mensaje: (e as Error).message || 'No se pudieron leer sus rutas' })}\n`,
+        );
     } finally {
       if (!ido) res.end();
     }
@@ -101,15 +101,5 @@ export class MapaRutasController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.actualizador.cancelar(query.pais ?? 'PE', id, usuario);
-  }
-
-  /**
-   * GET /mapa-rutas/diagnostico?pais=PE&opl=1130&metodos=DP — solo lee.
-   * La geografía de Ripley aplanada y, con un OPL, el cruce de sus rutas con
-   * sus servicios. Tarda: lee el árbol de cada región.
-   */
-  @Get('diagnostico')
-  async diagnosticar(@Query() query: DiagnosticoMapaRutasDto) {
-    return this.diagnostico.diagnosticar(query.pais, query.opl, query.metodos?.length ? query.metodos : undefined);
   }
 }

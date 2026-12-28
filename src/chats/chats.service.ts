@@ -1,10 +1,7 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { SupabaseService } from '../nucleo/supabase/supabase.service.js';
 import type { Chat, Mensaje } from './interfaces/chats.interface.js';
-import { faltaColumna, falloSupabase } from '../nucleo/supabase/errores.js';
-
-/** El nombre del chat donde Silvana cuenta lo que hicieron las rutinas */
-const TITULO_NOTIFICACIONES = 'Notificaciones';
+import { falloSupabase } from '../nucleo/supabase/errores.js';
 
 const TABLA_CHATS = 'chats';
 const TABLA_MENSAJES = 'chat_mensajes';
@@ -13,16 +10,8 @@ const TABLA_MENSAJES = 'chat_mensajes';
 const LARGO_TITULO = 60;
 
 /** Columnas que se devuelven de un chat: nunca el usuario_id */
-const CAMPOS_CHAT = 'id, titulo, tipo, creado_en, actualizado_en';
-const CAMPOS_MENSAJE = 'id, rol, texto, creado_en, ejecucion_id';
-/** Con la respuesta de la v3 del agente (agente-v3/sql/01-agente-v3.sql añade la columna) */
-const CAMPOS_MENSAJE_CON_DATOS = `${CAMPOS_MENSAJE}, datos`;
-
-/** Lo que cabe en un mensaje de «Notificaciones»: una tarea con sus tablas */
-const LARGO_NOTIFICACION = 60000;
-
-const SOLO_LECTURA =
-  '«Notificaciones» es solo de lectura: ahí Silvana cuenta lo que hicieron tus rutinas. Para preguntarle algo, abre otro chat.';
+const CAMPOS_CHAT = 'id, titulo, creado_en, actualizado_en';
+const CAMPOS_MENSAJE = 'id, rol, texto, creado_en, datos';
 
 /**
  * Conversaciones con el agente, guardadas por usuario.
@@ -35,24 +24,11 @@ const SOLO_LECTURA =
 @Injectable()
 export class ChatsService {
   private readonly logger = new Logger(ChatsService.name);
-  /** Si existe chat_mensajes.datos (la v3): null hasta que se sepa; false si falta el SQL */
-  private hayDatos: boolean | null = null;
 
   constructor(private readonly supabase: SupabaseService) {}
 
-  /**
-   * Los chats del usuario, el de actividad más reciente primero.
-   *
-   * «Notificaciones» está siempre: si aún no existe, se crea. Si no se puede
-   * crear, la lista sale igual, sin él.
-   */
+  /** Los chats del usuario, el de actividad más reciente primero */
   async listar(usuarioId: string): Promise<Chat[]> {
-    try {
-      await this.chatDeNotificaciones(usuarioId);
-    } catch (e) {
-      this.logger.warn(`Sin el chat «Notificaciones» para ${usuarioId}: ${(e as Error).message}`);
-    }
-
     const { data, error } = await this.supabase.admin
       .from(TABLA_CHATS)
       .select(CAMPOS_CHAT)
@@ -80,7 +56,7 @@ export class ChatsService {
   }
 
   async eliminar(usuarioId: string, chatId: string): Promise<{ id: string }> {
-    this.exigirEscribible(await this.exigirPropiedad(usuarioId, chatId));
+    await this.exigirPropiedad(usuarioId, chatId);
 
     // Los mensajes caen solos: la clave foránea va con on delete cascade
     const { error } = await this.supabase.admin.from(TABLA_CHATS).delete().eq('id', chatId).eq('usuario_id', usuarioId);
@@ -92,7 +68,7 @@ export class ChatsService {
   }
 
   async renombrar(usuarioId: string, chatId: string, titulo: string): Promise<Chat> {
-    this.exigirEscribible(await this.exigirPropiedad(usuarioId, chatId));
+    await this.exigirPropiedad(usuarioId, chatId);
 
     const { data, error } = await this.supabase.admin
       .from(TABLA_CHATS)
@@ -110,22 +86,15 @@ export class ChatsService {
   async mensajes(usuarioId: string, chatId: string): Promise<Mensaje[]> {
     await this.exigirPropiedad(usuarioId, chatId);
 
-    const leer = (campos: string) =>
-      this.supabase.admin
-        .from(TABLA_MENSAJES)
-        .select(campos)
-        .eq('chat_id', chatId)
-        .order('creado_en', { ascending: true });
-    let { data, error } = await leer(this.hayDatos === false ? CAMPOS_MENSAJE : CAMPOS_MENSAJE_CON_DATOS);
-    // Sin la columna de la v3 (el SQL aún no se corrió), el chat se sigue leyendo
-    if (faltaColumna(error)) {
-      this.hayDatos = false;
-      ({ data, error } = await leer(CAMPOS_MENSAJE));
-    }
+    const { data, error } = await this.supabase.admin
+      .from(TABLA_MENSAJES)
+      .select(CAMPOS_MENSAJE)
+      .eq('chat_id', chatId)
+      .order('creado_en', { ascending: true });
 
     if (error) falloSupabase(this.logger, error, 'leer los mensajes');
 
-    return (data ?? []) as unknown as Mensaje[];
+    return (data ?? []) as Mensaje[];
   }
 
   /**
@@ -142,20 +111,14 @@ export class ChatsService {
     texto: string,
     datos?: Record<string, unknown>,
   ): Promise<Mensaje> {
-    const chat = this.exigirEscribible(await this.exigirPropiedad(usuarioId, chatId));
+    const chat = await this.exigirPropiedad(usuarioId, chatId);
 
-    // Los datos de la v3, solo si los hay (y si existe su columna): un mensaje sin ellos se guarda como siempre
-    const conDatos = Boolean(datos) && rol === 'agente' && this.hayDatos !== false;
-    const insertar = (fila: Record<string, unknown>, campos: string) =>
-      this.supabase.admin.from(TABLA_MENSAJES).insert(fila).select(campos).single();
-    let { data, error } = await insertar(
-      { chat_id: chatId, rol, texto, ...(conDatos ? { datos } : {}) },
-      conDatos ? CAMPOS_MENSAJE_CON_DATOS : CAMPOS_MENSAJE,
-    );
-    if (conDatos && faltaColumna(error)) {
-      this.hayDatos = false;
-      ({ data, error } = await insertar({ chat_id: chatId, rol, texto }, CAMPOS_MENSAJE));
-    }
+    // Los datos son de una respuesta: lo que escribe la persona no los lleva
+    const { data, error } = await this.supabase.admin
+      .from(TABLA_MENSAJES)
+      .insert({ chat_id: chatId, rol, texto, ...(datos && rol === 'agente' ? { datos } : {}) })
+      .select(CAMPOS_MENSAJE)
+      .single();
 
     if (error) falloSupabase(this.logger, error, 'guardar el mensaje');
 
@@ -169,7 +132,7 @@ export class ChatsService {
       })
       .eq('id', chatId);
 
-    return data as unknown as Mensaje;
+    return data as Mensaje;
   }
 
   /**
@@ -186,102 +149,24 @@ export class ChatsService {
     texto: string,
     datos?: Record<string, unknown>,
   ): Promise<Mensaje> {
-    this.exigirEscribible(await this.exigirPropiedad(usuarioId, chatId));
+    await this.exigirPropiedad(usuarioId, chatId);
 
-    // Una respuesta reintentada cambia también sus datos: los de la v3, o ninguno si la nueva es de la v2
-    const conColumna = this.hayDatos !== false;
-    const cambiar = (cambios: Record<string, unknown>, campos: string) =>
-      this.supabase.admin
-        .from(TABLA_MENSAJES)
-        .update(cambios)
-        .eq('id', mensajeId)
-        .eq('chat_id', chatId)
-        .eq('rol', 'agente')
-        .select(campos)
-        .maybeSingle();
-    let { data, error } = await cambiar(
-      conColumna ? { texto, datos: datos ?? null } : { texto },
-      conColumna ? CAMPOS_MENSAJE_CON_DATOS : CAMPOS_MENSAJE,
-    );
-    if (conColumna && faltaColumna(error)) {
-      this.hayDatos = false;
-      ({ data, error } = await cambiar({ texto }, CAMPOS_MENSAJE));
-    }
+    // Una respuesta reintentada cambia también sus datos (o los pierde, si la nueva no trae)
+    const { data, error } = await this.supabase.admin
+      .from(TABLA_MENSAJES)
+      .update({ texto, datos: datos ?? null })
+      .eq('id', mensajeId)
+      .eq('chat_id', chatId)
+      .eq('rol', 'agente')
+      .select(CAMPOS_MENSAJE)
+      .maybeSingle();
 
     if (error) falloSupabase(this.logger, error, 'reemplazar el mensaje');
     if (!data) throw new NotFoundException('No existe esa respuesta en este chat');
 
     await this.supabase.admin.from(TABLA_CHATS).update({ actualizado_en: new Date().toISOString() }).eq('id', chatId);
 
-    return data as unknown as Mensaje;
-  }
-
-  // ---------- «Notificaciones» ----------
-
-  /**
-   * El chat «Notificaciones» de una persona: lo crea si no lo tiene.
-   *
-   * Uno por persona —lo garantiza un índice único—: si dos rutinas terminan a
-   * la vez y las dos lo crean, la segunda se encuentra el de la primera.
-   */
-  async chatDeNotificaciones(usuarioId: string): Promise<Chat> {
-    const buscar = async () => {
-      const { data, error } = await this.supabase.admin
-        .from(TABLA_CHATS)
-        .select(CAMPOS_CHAT)
-        .eq('usuario_id', usuarioId)
-        .eq('tipo', 'notificaciones')
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      return data as Chat | null;
-    };
-
-    const existente = await buscar();
-    if (existente) return existente;
-
-    const { data, error } = await this.supabase.admin
-      .from(TABLA_CHATS)
-      .insert({ usuario_id: usuarioId, titulo: TITULO_NOTIFICACIONES, tipo: 'notificaciones' })
-      .select(CAMPOS_CHAT)
-      .single();
-    if (!error) return data as Chat;
-
-    // Lo creó otro a la vez
-    const otro = await buscar();
-    if (otro) return otro;
-    throw new Error(error.message);
-  }
-
-  /**
-   * Silvana cuenta algo en «Notificaciones»: lo que hizo una tarea de una
-   * rutina, o cómo terminó.
-   *
-   * Contar nunca rompe lo que cuenta: si no se puede guardar, se anota en el
-   * log y la rutina sigue su curso.
-   */
-  async publicarNotificacion(usuarioId: string, texto: string, ejecucionId: string | null = null): Promise<void> {
-    try {
-      const chat = await this.chatDeNotificaciones(usuarioId);
-      const limpio = texto.length > LARGO_NOTIFICACION ? `${texto.slice(0, LARGO_NOTIFICACION - 1)}…` : texto;
-
-      const { error } = await this.supabase.admin
-        .from(TABLA_MENSAJES)
-        .insert({ chat_id: chat.id, rol: 'agente', texto: limpio, ejecucion_id: ejecucionId });
-      if (error) throw new Error(error.message);
-
-      await this.supabase.admin
-        .from(TABLA_CHATS)
-        .update({ actualizado_en: new Date().toISOString() })
-        .eq('id', chat.id);
-    } catch (e) {
-      this.logger.error(`No se pudo contar en «Notificaciones» de ${usuarioId}: ${(e as Error).message}`);
-    }
-  }
-
-  /** En «Notificaciones» no se escribe, ni se renombra, ni se borra */
-  private exigirEscribible(chat: Chat): Chat {
-    if (chat.tipo === 'notificaciones') throw new ForbiddenException(SOLO_LECTURA);
-    return chat;
+    return data as Mensaje;
   }
 
   /**

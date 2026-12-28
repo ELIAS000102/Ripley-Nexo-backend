@@ -2,22 +2,18 @@ import { ConflictException, Injectable, Logger, NotFoundException } from '@nestj
 import type { UsuarioAutenticado } from '../../nucleo/contexto/usuario.interface.js';
 import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
 import { enTrozos, leerTodo } from '../../nucleo/supabase/leer-todo.js';
-import { esDuplicado, falloSupabase, faltaColumna, faltaTabla } from '../../nucleo/supabase/errores.js';
-import { sumarDias } from '../../nucleo/fechas.js';
-import { asegurarTurnoDelPais } from '../comun/turno-pais.js';
+import { falloSupabase, faltaTabla } from '../../nucleo/supabase/errores.js';
+import { DIAS_HISTORIAL, TablaActualizaciones } from '../comun/actualizaciones.js';
 import type { PasoSt, PeticionSt, ReporteSt, TipoIdsSt } from './interfaces/reporte-st.interface.js';
 
-/** Sin latido en este tiempo, una actualización quedó abandonada (el backend se reinició a mitad) */
-const ABANDONADA_MS = 3 * 60_000;
-const DIAS_HISTORIAL = 30;
-/** El día del historial se cuenta en la hora del país */
-const DESFASE: Record<string, string> = { PE: '-05:00', CL: '-03:00' };
 /**
  * Los pasos de un cambio de días de RT o DT (clic derecho en el reporte) llevan
  * esta marca en la clave: `cambio:pickingRt:0`. Así el cambio usa la misma fila
  * (el mismo turno por país y el mismo progreso) sin columnas nuevas.
  */
 export const MARCA_CAMBIO = 'cambio:';
+const SQL =
+  'Faltan tablas o columnas del Reporte ST en Supabase: ejecuta otra vez docs/sql/supabase/10-reporte-st.sql.';
 /** Cuántas filas se miran para encontrar la última actualización y el último cambio */
 const ULTIMAS = 20;
 
@@ -108,6 +104,17 @@ const aActualizacion = (f: FilaActualizacion): ActualizacionSt => ({
   resumen: f.resumen ?? null,
 });
 
+/** El 409 de quien llega con otra en curso */
+function ocupado(a: ActualizacionSt) {
+  if (a.tipo === 'cambio')
+    return new ConflictException(
+      `${a.usuarioEmail ?? 'Otra persona'} está cambiando días del picking ${a.tabla === 'pickingDt' ? 'DT' : 'RT'} de ${a.pais} (${a.hechas} de ${a.total}). Cuando termine, podrás actualizar.`,
+    );
+  return new ConflictException(
+    `${a.usuarioEmail ?? 'Otra persona'} está actualizando el Reporte ST de ${a.pais} (${a.hechas} de ${a.total} tiendas). Cuando termine, lo verás aquí.`,
+  );
+}
+
 /**
  * Lo que el Reporte ST guarda en Supabase, como el G12:
  * - `st_ids`: los ids de Ripley de cada tienda (sus dos agendas y lo del
@@ -123,7 +130,20 @@ const aActualizacion = (f: FilaActualizacion): ActualizacionSt => ({
 export class DatosStService {
   private readonly logger = new Logger(DatosStService.name);
 
-  constructor(private readonly supabase: SupabaseService) {}
+  /** El turno, el latido y el historial, como los demás reportes */
+  private readonly actualizaciones: TablaActualizaciones<ActualizacionSt, FilaActualizacion>;
+
+  constructor(private readonly supabase: SupabaseService) {
+    this.actualizaciones = new TablaActualizaciones(supabase, this.logger, {
+      tabla: 'st_actualizaciones',
+      reporte: 'st',
+      nombre: 'el Reporte ST',
+      del: 'del Reporte ST',
+      sql: SQL,
+      convertir: aActualizacion,
+      ocupado,
+    });
+  }
 
   // ───────── Ids ─────────
 
@@ -204,24 +224,8 @@ export class DatosStService {
   // ───────── Actualizaciones ─────────
 
   /** La que está en curso en el país; una sin latido hace rato se da por abandonada */
-  async enCurso(pais: string): Promise<ActualizacionSt | null> {
-    const { data, error } = await this.supabase.admin
-      .from('st_actualizaciones')
-      .select('*')
-      .eq('pais', pais)
-      .eq('estado', 'en_curso')
-      .maybeSingle();
-    if (error) {
-      if (faltaTabla(error)) return null;
-      falloSupabase(this.logger, error, 'leer la actualización en curso del Reporte ST');
-    }
-    if (!data) return null;
-    const a = aActualizacion(data as FilaActualizacion);
-    if (Date.now() - new Date(a.latido ?? a.inicio).getTime() > ABANDONADA_MS) {
-      await this.terminar(a.id, 'abandonada', 'El backend dejó de dar señal de vida (se reinició a mitad).');
-      return null;
-    }
-    return a;
+  enCurso(pais: string): Promise<ActualizacionSt | null> {
+    return this.actualizaciones.enCurso(pais);
   }
 
   /**
@@ -230,102 +234,30 @@ export class DatosStService {
    * enseña la actualización; el cambio solo sirve para avisar cómo salió.
    */
   async ultimas(pais: string): Promise<{ ultima: ActualizacionSt | null; cambio: ActualizacionSt | null }> {
-    const { data, error } = await this.supabase.admin
-      .from('st_actualizaciones')
-      .select('*')
-      .eq('pais', pais)
-      .neq('estado', 'en_curso')
-      .order('inicio', { ascending: false })
-      .limit(ULTIMAS);
-    if (error) return { ultima: null, cambio: null };
-    const filas = ((data ?? []) as FilaActualizacion[]).map(aActualizacion);
+    const filas = await this.actualizaciones.terminadas(pais, ULTIMAS);
     return {
       ultima: filas.find((a) => a.tipo === 'actualizacion') ?? null,
       cambio: filas.find((a) => a.tipo === 'cambio') ?? null,
     };
   }
 
-  async crear(
-    pais: string,
-    usuario: UsuarioAutenticado,
-    total: number,
-    pasos: PasoSt[] = [],
-  ): Promise<ActualizacionSt> {
-    const otra = await this.enCurso(pais);
-    if (otra) throw this.ocupado(otra);
-    // Ni mientras la misma persona actualiza otro reporte del país (el G12, el de CDs)
-    await asegurarTurnoDelPais(this.supabase.admin, pais, 'st', usuario.id);
-    const ahora = new Date().toISOString();
-    const { data, error } = await this.supabase.admin
-      .from('st_actualizaciones')
-      .insert({
-        pais,
-        estado: 'en_curso',
-        usuario_id: usuario.id,
-        usuario_email: usuario.email ?? null,
-        inicio: ahora,
-        latido: ahora,
-        hechas: 0,
-        total,
-        pasos,
-      })
-      .select('*')
-      .single();
-    if (esDuplicado(error)) {
-      const enMarcha = await this.enCurso(pais);
-      throw enMarcha
-        ? this.ocupado(enMarcha)
-        : new ConflictException('Alguien acaba de empezar a actualizar el Reporte ST. Espera a que termine.');
-    }
-    if (error || !data)
-      falloSupabase(
-        this.logger,
-        error,
-        'empezar la actualización del Reporte ST',
-        'Faltan tablas o columnas del Reporte ST en Supabase: ejecuta otra vez docs/sql/supabase/10-reporte-st.sql.',
-      );
-    const limite = new Date(Date.now() - DIAS_HISTORIAL * 86_400_000).toISOString();
-    void Promise.resolve(this.supabase.admin.from('st_actualizaciones').delete().lt('inicio', limite)).catch(
-      () => undefined,
-    );
-    return aActualizacion(data as FilaActualizacion);
+  /** Toma el turno del país: 409 si alguien ya actualiza, o si esta persona actualiza otro reporte del país */
+  crear(pais: string, usuario: UsuarioAutenticado, total: number, pasos: PasoSt[] = []): Promise<ActualizacionSt> {
+    return this.actualizaciones.crear(pais, usuario, { total, pasos });
   }
 
   /** Señal de vida y avance. Devuelve si sigue en curso (alguien pudo darla por abandonada) */
-  async latir(
-    id: string,
-    avance: { hechas?: number; actual?: string | null; pasos?: PasoSt[] } = {},
-  ): Promise<boolean> {
-    const { data, error } = await this.supabase.admin
-      .from('st_actualizaciones')
-      .update({
-        latido: new Date().toISOString(),
-        ...(avance.hechas !== undefined ? { hechas: avance.hechas } : {}),
-        ...(avance.actual !== undefined ? { actual: avance.actual } : {}),
-        ...(avance.pasos !== undefined ? { pasos: avance.pasos } : {}),
-      })
-      .eq('id', id)
-      .eq('estado', 'en_curso')
-      .select('id');
-    if (error) return true;
-    return (data ?? []).length > 0;
+  latir(id: string, avance: { hechas?: number; actual?: string | null; pasos?: PasoSt[] } = {}): Promise<boolean> {
+    return this.actualizaciones.latir(id, avance);
   }
 
-  async terminar(
+  terminar(
     id: string,
     estado: Exclude<EstadoActualizacionSt, 'en_curso'>,
     error?: string | null,
     resumen?: ResumenPeticionesSt,
   ): Promise<void> {
-    const cambio = { estado, fin: new Date().toISOString(), error: error ?? null, actual: null };
-    const r = await this.supabase.admin
-      .from('st_actualizaciones')
-      .update(resumen ? { ...cambio, resumen } : cambio)
-      .eq('id', id)
-      .eq('estado', 'en_curso');
-    // Sin la columna (SQL sin poner al día) termina igual, sin el resumen
-    if (r.error && resumen && faltaColumna(r.error))
-      await this.supabase.admin.from('st_actualizaciones').update(cambio).eq('id', id).eq('estado', 'en_curso');
+    return this.actualizaciones.terminar(id, estado, error, resumen);
   }
 
   // ───────── El historial: las actualizaciones y sus peticiones ─────────
@@ -354,20 +286,8 @@ export class DatosStService {
 
   /** Las actualizaciones del país, las últimas primero; con `dia`, solo las de ese día (hora del país) */
   async historial(pais: string, filtro: { dia?: string; limite?: number } = {}): Promise<ActualizacionSt[]> {
-    let consulta = this.supabase.admin.from('st_actualizaciones').select('*').eq('pais', pais);
-    if (filtro.dia) {
-      const desfase = DESFASE[pais] ?? DESFASE.PE;
-      consulta = consulta
-        .gte('inicio', `${filtro.dia}T00:00:00${desfase}`)
-        .lt('inicio', `${sumarDias(filtro.dia, 1)}T00:00:00${desfase}`);
-    }
-    const { data, error } = await consulta.order('inicio', { ascending: false }).limit(filtro.limite ?? 60);
-    if (error) {
-      if (faltaTabla(error)) return [];
-      falloSupabase(this.logger, error, 'leer el historial del Reporte ST');
-    }
     // Los cambios de RT y DT no tienen peticiones que ver: no van al historial
-    return ((data ?? []) as FilaActualizacion[]).map(aActualizacion).filter((a) => a.tipo === 'actualizacion');
+    return (await this.actualizaciones.historial(pais, filtro)).filter((a) => a.tipo === 'actualizacion');
   }
 
   /** Una actualización con todas sus peticiones, en orden */
@@ -440,16 +360,6 @@ export class DatosStService {
       .maybeSingle();
     if (error) return null;
     return (data as { generado: string } | null)?.generado ?? null;
-  }
-
-  private ocupado(a: ActualizacionSt) {
-    if (a.tipo === 'cambio')
-      return new ConflictException(
-        `${a.usuarioEmail ?? 'Otra persona'} está cambiando días del picking ${a.tabla === 'pickingDt' ? 'DT' : 'RT'} de ${a.pais} (${a.hechas} de ${a.total}). Cuando termine, podrás actualizar.`,
-      );
-    return new ConflictException(
-      `${a.usuarioEmail ?? 'Otra persona'} está actualizando el Reporte ST de ${a.pais} (${a.hechas} de ${a.total} tiendas). Cuando termine, lo verás aquí.`,
-    );
   }
 
   private avisar(error: { code?: string; message?: string }, que: string) {

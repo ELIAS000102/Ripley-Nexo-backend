@@ -9,9 +9,14 @@ import { ActualizadorMapaRutasService } from '../../src/mapa-rutas/actualizador-
 import { ConfiguracionMapaRutasService } from '../../src/mapa-rutas/configuracion-mapa-rutas.service.js';
 import { ConsultaMapaRutasService } from '../../src/mapa-rutas/consulta-mapa-rutas.service.js';
 import type { ActualizacionMapa, DatosMapaRutasService } from '../../src/mapa-rutas/datos-mapa-rutas.service.js';
-import type { DiagnosticoMapaRutasService } from '../../src/mapa-rutas/diagnostico-mapa-rutas.service.js';
+import type { LecturasMapaRutasService } from '../../src/mapa-rutas/lecturas-mapa-rutas.service.js';
 import { GuardarConfiguracionMapaRutasDto } from '../../src/mapa-rutas/dto/mapa-rutas.dto.js';
-import type { EventoConsultaMapa, FotoMapaRutas, GrupoMapa, OplMapa } from '../../src/mapa-rutas/interfaces/mapa-rutas.interface.js';
+import type {
+  EventoConsultaMapa,
+  FotoMapaRutas,
+  GrupoMapa,
+  OplMapa,
+} from '../../src/mapa-rutas/interfaces/mapa-rutas.interface.js';
 import type { ContextoPeticion } from '../../src/nucleo/contexto/contexto-peticion.service.js';
 import type { SupabaseService } from '../../src/nucleo/supabase/supabase.service.js';
 import type { ConfiguracionReportesService } from '../../src/reportes/comun/configuracion-reportes.service.js';
@@ -84,7 +89,9 @@ function montarConfiguracion(o: { guardada?: OplMapa[]; grupos?: GrupoMapa[]; en
     { mainZone: `${id}-Z2`, nombre: 'Zona 2' },
   ]);
   const datos = {
-    enCurso: vi.fn(async () => (o.enCurso ? ({ usuarioEmail: 'beto@ripley.pe', pais: 'PE', hechas: 1, total: 4 } as ActualizacionMapa) : null)),
+    enCurso: vi.fn(async () =>
+      o.enCurso ? ({ usuarioEmail: 'beto@ripley.pe', pais: 'PE', hechas: 1, total: 4 } as ActualizacionMapa) : null,
+    ),
   };
   const registrarCambio = vi.fn();
   const s = new ConfiguracionMapaRutasService(
@@ -105,7 +112,14 @@ const dto = (opls: OplDto, extra: Partial<GuardarConfiguracionMapaRutasDto> = {}
 describe('Configuración del mapa de rutas', () => {
   it('resuelve el id y las zonas de un OPL nuevo y conserva los del que ya estaba', async () => {
     const m = montarConfiguracion({ guardada: [opl('1130', ['A', 'B'], { id: 'viejo' })] });
-    const r = await m.s.guardar('PE', dto([{ code: '1130', color: '#ff0000' }, { code: ' 2040 ', zonas: ['id-2040-Z2'] }]), ANA);
+    const r = await m.s.guardar(
+      'PE',
+      dto([
+        { code: '1130', color: '#ff0000' },
+        { code: ' 2040 ', zonas: ['id-2040-Z2'] },
+      ]),
+      ANA,
+    );
     expect(m.oficinaExacta).toHaveBeenCalledTimes(1);
     expect(m.oficinaExacta).toHaveBeenCalledWith('2040', 'PE', 'opl');
     expect(r.opls).toEqual([
@@ -140,18 +154,20 @@ describe('Configuración del mapa de rutas', () => {
 
   it('los grupos nuevos toman un id de su nombre, sin repetir, y se guardan en orden', async () => {
     const m = montarConfiguracion({ grupos: [{ id: 'lima', nombre: 'Lima', opls: [opl('1130', ['A'])] }] });
-    const r = await m.s.guardar(
-      'PE',
-      {
-        pais: 'PE',
-        grupos: [
-          { nombre: 'Provincias del Sur', opls: [{ code: '2040' }] },
-          { id: 'lima', nombre: 'Lima', opls: [{ code: '1130' }] },
-          { nombre: 'Lima ', opls: [] },
-        ],
-      } as GuardarConfiguracionMapaRutasDto,
-      ANA,
-    ).catch((e: Error) => e);
+    const r = await m.s
+      .guardar(
+        'PE',
+        {
+          pais: 'PE',
+          grupos: [
+            { nombre: 'Provincias del Sur', opls: [{ code: '2040' }] },
+            { id: 'lima', nombre: 'Lima', opls: [{ code: '1130' }] },
+            { nombre: 'Lima ', opls: [] },
+          ],
+        } as GuardarConfiguracionMapaRutasDto,
+        ANA,
+      )
+      .catch((e: Error) => e);
     expect((r as Error).message).toContain('Hay dos grupos «Lima»');
 
     const bien = await m.s.guardar(
@@ -192,7 +208,13 @@ describe('Configuración del mapa de rutas', () => {
     await expect(
       m.s.guardar(
         'PE',
-        { pais: 'PE', grupos: [{ nombre: 'A', opls: [{ code: '1' }] }, { nombre: 'B', opls: [{ code: '1' }] }] } as GuardarConfiguracionMapaRutasDto,
+        {
+          pais: 'PE',
+          grupos: [
+            { nombre: 'A', opls: [{ code: '1' }] },
+            { nombre: 'B', opls: [{ code: '1' }] },
+          ],
+        } as GuardarConfiguracionMapaRutasDto,
         ANA,
       ),
     ).rejects.toThrow('cada OPL va en un solo grupo');
@@ -212,7 +234,10 @@ describe('Configuración del mapa de rutas', () => {
       grupos: [{ nombre: 'Lima', opls: [{ code: '1', color: 'rojo' }] }],
     });
     expect((await validate(mal)).length).toBe(1);
-    const sinNombre = plainToInstance(GuardarConfiguracionMapaRutasDto, { pais: 'PE', grupos: [{ id: 'X Y', nombre: '', opls: [] }] });
+    const sinNombre = plainToInstance(GuardarConfiguracionMapaRutasDto, {
+      pais: 'PE',
+      grupos: [{ id: 'X Y', nombre: '', opls: [] }],
+    });
     expect((await validate(sinNombre)).length).toBe(1);
     const bien = plainToInstance(GuardarConfiguracionMapaRutasDto, {
       pais: 'CL',
@@ -238,26 +263,28 @@ function montarActualizador(o: {
   const datos = {
     enCurso: vi.fn(async () => filas.find((f) => f.estado === 'en_curso') ?? null),
     ultima: vi.fn(async () => filas.filter((f) => f.estado !== 'en_curso').at(-1) ?? null),
-    crear: vi.fn(async (pais: string, u: { email: string }, parametros: ActualizacionMapa['parametros'], pasos: unknown[]) => {
-      if (filas.some((f) => f.estado === 'en_curso')) throw new ConflictException('ocupado');
-      const f = {
-        id: `a${filas.length + 1}`,
-        pais,
-        estado: 'en_curso',
-        usuarioEmail: u.email,
-        inicio: new Date().toISOString(),
-        fin: null,
-        latido: null,
-        hechas: 0,
-        total: 0,
-        actual: null,
-        error: null,
-        pasos,
-        parametros,
-      } as ActualizacionMapa;
-      filas.push(f);
-      return { ...f };
-    }),
+    crear: vi.fn(
+      async (pais: string, u: { email: string }, parametros: ActualizacionMapa['parametros'], pasos: unknown[]) => {
+        if (filas.some((f) => f.estado === 'en_curso')) throw new ConflictException('ocupado');
+        const f = {
+          id: `a${filas.length + 1}`,
+          pais,
+          estado: 'en_curso',
+          usuarioEmail: u.email,
+          inicio: new Date().toISOString(),
+          fin: null,
+          latido: null,
+          hechas: 0,
+          total: 0,
+          actual: null,
+          error: null,
+          pasos,
+          parametros,
+        } as ActualizacionMapa;
+        filas.push(f);
+        return { ...f };
+      },
+    ),
     latir: vi.fn(async (id: string, avance: Partial<ActualizacionMapa> = {}) => {
       const f = filas.find((x) => x.id === id);
       if (!f || f.estado !== 'en_curso') return false;
@@ -285,7 +312,9 @@ function montarActualizador(o: {
     // Un OPL sin zonas es uno buscado: Ripley le da las suyas (el 7777 no existe)
     refrescarZonas: vi.fn(async (_p: string, x: OplMapa) => {
       if (x.code === '7777') throw new Error('No hay un OPL con código 7777 en Ripley PE.');
-      return x.zonas.length ? x : { ...x, id: `id-${x.code}`, nombre: `OPL ${x.code}`, zonas: [{ mainZone: 'Z9', nombre: 'Zona Z9' }] };
+      return x.zonas.length
+        ? x
+        : { ...x, id: `id-${x.code}`, nombre: `OPL ${x.code}`, zonas: [{ mainZone: 'Z9', nombre: 'Zona Z9' }] };
     }),
   };
   const listarRutas = vi.fn(async (zonas: string[]) => {
@@ -293,7 +322,7 @@ function montarActualizador(o: {
     if (r instanceof Error) throw r;
     return { total: r.length, activas: 0, rutas: r };
   });
-  const diagnostico = {
+  const lecturas = {
     servicios: vi.fn(async () => ({ filas: o.servicios ?? [], consultas: [{ error: null }] })),
     geografiaGuardada: vi.fn(async () => (o.geografia ?? []).map((g) => ({ ...g, identifier: '' }))),
   };
@@ -302,7 +331,7 @@ function montarActualizador(o: {
     configuracion as never,
     datos as unknown as DatosMapaRutasService,
     { listarRutas } as unknown as RutasService,
-    diagnostico as unknown as DiagnosticoMapaRutasService,
+    lecturas as unknown as LecturasMapaRutasService,
     contexto as unknown as ContextoPeticion,
     supabaseVacio,
   );
@@ -311,7 +340,7 @@ function montarActualizador(o: {
     await s.terminado(a.id);
     return filas.find((f) => f.id === a.id)!;
   };
-  return { s, lanzar, datos, diagnostico, listarRutas, foto: () => foto, contexto, configuracion };
+  return { s, lanzar, datos, lecturas, listarRutas, foto: () => foto, contexto, configuracion };
 }
 
 const GEO = [
@@ -340,7 +369,7 @@ describe('Actualizar las rutas del mapa (solo a mano)', () => {
     expect(a.estado).toBe('terminada');
     expect(a.error).toBeNull();
     expect(m.contexto.identificarUsuario).toHaveBeenCalledWith('u1', 'ana@ripley.pe');
-    expect(m.diagnostico.servicios).toHaveBeenCalledWith(['id-1130', 'id-2040'], 'PE', ['DP']);
+    expect(m.lecturas.servicios).toHaveBeenCalledWith(['id-1130', 'id-2040'], 'PE', ['DP']);
 
     const f = m.foto()!;
     expect(f.opls.map((o) => [o.code, o.color, o.error])).toEqual([
@@ -364,7 +393,12 @@ describe('Actualizar las rutas del mapa (solo a mano)', () => {
     });
     expect(f.rutas.find((r) => r.mainRoute === 'R2')!.servicios).toEqual([]);
     expect(Object.keys(f.lugares).sort()).toEqual(['d1', 'd2', 'd3']);
-    expect(f.lugares.d3).toEqual({ region: 'Callao', provincia: 'Prov. Const. del Callao', distrito: 'Bellavista', identifier: '' });
+    expect(f.lugares.d3).toEqual({
+      region: 'Callao',
+      provincia: 'Prov. Const. del Callao',
+      distrito: 'Bellavista',
+      identifier: '',
+    });
     expect(f.avisos).toEqual([]);
   });
 
@@ -386,7 +420,17 @@ describe('Actualizar las rutas del mapa (solo a mano)', () => {
       generado: '2026-12-19T00:00:00Z',
       usuarioEmail: null,
       actualizacionId: null,
-      opls: [{ code: '2040', nombre: 'OPL 2040', color: null, zonas: [], leidoEn: '2026-12-19T00:00:00Z', error: null, buscado: false }],
+      opls: [
+        {
+          code: '2040',
+          nombre: 'OPL 2040',
+          color: null,
+          zonas: [],
+          leidoEn: '2026-12-19T00:00:00Z',
+          error: null,
+          buscado: false,
+        },
+      ],
       lugares: Object.fromEntries(GEO.map((g) => [g.id, { ...g, identifier: '' }])),
       rutas: [{ ...ruta('Z3', 'R3', 'd2'), opl: '2040', distrito: 'd2' } as never],
       avisos: [],
@@ -400,7 +444,7 @@ describe('Actualizar las rutas del mapa (solo a mano)', () => {
     const a = await m.lanzar({ opl: '1130' });
     expect(a.parametros).toEqual({ opl: '1130', grupos: null });
     expect(m.listarRutas).toHaveBeenCalledTimes(1);
-    expect(m.diagnostico.geografiaGuardada).not.toHaveBeenCalled();
+    expect(m.lecturas.geografiaGuardada).not.toHaveBeenCalled();
     const f = m.foto()!;
     expect(f.opls.find((o) => o.code === '2040')!.leidoEn).toBe('2026-12-19T00:00:00Z');
     expect(f.rutas.map((r) => `${r.opl}:${r.mainRoute}`)).toEqual(['1130:R1', '2040:R3']);
@@ -486,14 +530,23 @@ describe('Actualizar las rutas del mapa (solo a mano)', () => {
       rutas: [{ opl: '5555', mainZone: 'Z9', mainRoute: 'R9', distrito: 'd2' }],
       avisos: [],
     } as unknown as FotoMapaRutas;
-    const m = montarActualizador({ configurados: [opl('1130', ['Z1'])], previa, rutasPorZona: { Z1: [ruta('Z1', 'R1', 'd1')] }, geografia: GEO });
+    const m = montarActualizador({
+      configurados: [opl('1130', ['Z1'])],
+      previa,
+      rutasPorZona: { Z1: [ruta('Z1', 'R1', 'd1')] },
+      geografia: GEO,
+    });
     await m.lanzar({ opl: '1130' });
     expect(m.foto()!.opls.map((o) => [o.code, o.buscado])).toEqual([['1130', false]]);
     expect(m.foto()!.rutas.map((r) => r.opl)).toEqual(['1130']);
   });
 
   it('el estado dice si hay una en curso y la versión de la foto', async () => {
-    const m = montarActualizador({ configurados: [opl('1130', ['Z1'])], rutasPorZona: { Z1: [ruta('Z1', 'R1', 'd1')] }, geografia: GEO });
+    const m = montarActualizador({
+      configurados: [opl('1130', ['Z1'])],
+      rutasPorZona: { Z1: [ruta('Z1', 'R1', 'd1')] },
+      geografia: GEO,
+    });
     await m.lanzar();
     const e = await m.s.estado('PE', 'u1');
     expect(e.enCurso).toBeNull();
@@ -516,7 +569,12 @@ function montarConsulta(o: {
       if (x.code === '7777') throw new Error('No hay un OPL con código 7777 en Ripley PE.');
       return x.zonas.length
         ? x
-        : { ...x, id: `id-${x.code}`, nombre: `OPL ${x.code}`, zonas: ['Z8', 'Z9', 'Z7'].map((z) => ({ mainZone: z, nombre: `Zona ${z}` })) };
+        : {
+            ...x,
+            id: `id-${x.code}`,
+            nombre: `OPL ${x.code}`,
+            zonas: ['Z8', 'Z9', 'Z7'].map((z) => ({ mainZone: z, nombre: `Zona ${z}` })),
+          };
     }),
   };
   const listarRutas = vi.fn(async (zonas: string[]) => {
@@ -527,7 +585,9 @@ function montarConsulta(o: {
   const actualizador = {
     ponerServicios: vi.fn(async () => undefined),
     lugares: vi.fn(async (_p: string, rutas: { distrito: string }[]) =>
-      Object.fromEntries(rutas.map((r) => [r.distrito, { region: 'Lima', provincia: 'Lima', distrito: r.distrito, identifier: '' }])),
+      Object.fromEntries(
+        rutas.map((r) => [r.distrito, { region: 'Lima', provincia: 'Lima', distrito: r.distrito, identifier: '' }]),
+      ),
     ),
   };
   const datos = { leerFoto: vi.fn(async () => o.foto ?? null), crear: vi.fn(), guardarFoto: vi.fn() };
@@ -552,7 +612,9 @@ describe('Leer un OPL solo para quien lo busca', () => {
       rutasPorZona: { Z8: [ruta('Z8', 'R8', 'd1')], Z9: [ruta('Z9', 'R9', 'd2')], Z7: new Error('502') },
     });
     const eventos = await m.todo('5555');
-    expect(eventos.filter((e) => e.tipo === 'avance').map((e) => e.tipo === 'avance' && e.hechas)).toEqual([0, 0, 2, 3]);
+    expect(eventos.filter((e) => e.tipo === 'avance').map((e) => e.tipo === 'avance' && e.hechas)).toEqual([
+      0, 0, 2, 3,
+    ]);
     const r = eventos.at(-1)!;
     expect(r.tipo).toBe('resultado');
     if (r.tipo !== 'resultado') return;
