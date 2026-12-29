@@ -9,7 +9,8 @@ import { TokenRipleyService } from './token-ripley.service.js';
  * Gestión del token con el que cada usuario consulta las APIs de Ripley.
  *
  * El token entra por aquí y no vuelve a salir: no hay ningún endpoint que lo
- * devuelva. Solo se puede saber si está configurado y cuándo se actualizó.
+ * devuelva. Solo se puede saber si está configurado, cuándo se actualizó y, si
+ * el token lo trae escrito, cuándo vence.
  *
  * El agente de IA no tiene ninguna herramienta que llegue aquí, así que no puede
  * leer ni cambiar credenciales.

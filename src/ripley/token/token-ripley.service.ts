@@ -2,6 +2,7 @@ import { BadGatewayException, Injectable, Logger, NotFoundException } from '@nes
 import { CifradoService } from '../../nucleo/cifrado/cifrado.service.js';
 import { SupabaseService } from '../../nucleo/supabase/supabase.service.js';
 import type { EstadoToken } from './interfaces/token-ripley.interface.js';
+import { vencimientoDeToken } from './vencimiento.js';
 
 const TABLA = 'ripley_tokens';
 
@@ -20,8 +21,8 @@ const VIGENCIA_CACHE_MS = 30_000;
  *
  * Se guardan cifrados: quien tenga acceso a la base de datos no puede leerlos
  * sin la clave, que vive solo en el entorno del backend. Y nunca se devuelven
- * al cliente —ni siquiera al dueño—; solo se informa si hay uno configurado y
- * cuándo se actualizó.
+ * al cliente —ni siquiera al dueño—; solo se informa si hay uno configurado,
+ * cuándo se actualizó y cuándo vence, si el token lo dice.
  *
  * Son por usuario a propósito: Ripley admite varios tokens simultáneos, así que
  * si alguien comparte el suyo con un compañero, cada consulta sigue quedando
@@ -66,6 +67,7 @@ export class TokenRipleyService {
       pais,
       configurado: true,
       actualizadoEn: data?.actualizado_en ?? null,
+      venceEn: vencimientoDeToken(token),
     };
   }
 
@@ -73,7 +75,7 @@ export class TokenRipleyService {
   async estado(usuarioId: string): Promise<EstadoToken[]> {
     const { data, error } = await this.supabase.admin
       .from(TABLA)
-      .select('pais, actualizado_en')
+      .select('pais, actualizado_en, token_cifrado')
       .eq('usuario_id', usuarioId);
 
     if (error) {
@@ -88,6 +90,7 @@ export class TokenRipleyService {
         pais,
         configurado: Boolean(fila),
         actualizadoEn: fila?.actualizado_en ?? null,
+        venceEn: fila ? this.vencimiento(fila.token_cifrado as string) : null,
       };
     });
   }
@@ -147,6 +150,16 @@ export class TokenRipleyService {
     });
 
     return token;
+  }
+
+  /** Se lee del token guardado, no de una columna: así vale también para los de antes */
+  private vencimiento(cifrado: string): string | null {
+    try {
+      return vencimientoDeToken(this.cifrado.descifrar(cifrado));
+    } catch {
+      // Ilegible (cambió la clave de cifrado): al usarlo ya se pide guardarlo de nuevo
+      return null;
+    }
   }
 
   private recordado(usuarioId: string, pais: string): string | null {
