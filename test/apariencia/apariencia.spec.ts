@@ -83,7 +83,8 @@ describe('Apariencia de Nexo', () => {
   });
 
   it('solo admite las apariencias que existen', async () => {
-    expect(await validate(plainToInstance(AparienciaDto, { apariencia: 'navidad' }))).toHaveLength(0);
+    for (const apariencia of ['fecha', 'normal', 'navidad', 'anio-nuevo'])
+      expect(await validate(plainToInstance(AparienciaDto, { apariencia }))).toHaveLength(0);
     expect(await validate(plainToInstance(AparienciaDto, { apariencia: 'carnaval' }))).toHaveLength(1);
   });
 });
