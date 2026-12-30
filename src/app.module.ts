@@ -33,6 +33,7 @@ import { TareasModule } from './tareas/tareas.module.js';
 import { AgenteV3Module } from './agente-v3/agente-v3.module.js';
 import { EnVivoModule } from './en-vivo/en-vivo.module.js';
 import { LimpiezaModule } from './limpieza/limpieza.module.js';
+import { AparienciaModule } from './apariencia/apariencia.module.js';
 import { SaludModule } from './salud/salud.module.js';
 
 /**
@@ -75,6 +76,7 @@ import { SaludModule } from './salud/salud.module.js';
     // El chat del agente, entero en el backend (agente-v3/PLAN.md)
     AgenteV3Module,
     ChatsModule,
+    AparienciaModule,
     SaludModule,
   ],
   providers: [

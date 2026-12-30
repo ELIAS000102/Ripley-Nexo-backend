@@ -190,6 +190,11 @@ export class EnVivoService implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
+  /** Un evento para todos los paneles conectados */
+  enviarATodos(evento: string, datos: unknown): void {
+    for (const s of this.suscriptores) this.enviarSeguro(s, evento, datos);
+  }
+
   private enviarSeguro(s: Suscriptor, evento: string, datos: unknown): void {
     try {
       s.enviar(evento, datos);

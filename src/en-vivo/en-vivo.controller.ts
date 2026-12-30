@@ -23,7 +23,8 @@ export class EnVivoController {
    * GET /en-vivo — un flujo text/event-stream que no se cierra (hasta 20 min):
    * al conectarse, `hola` y el estado de cada reporte; después, cada cambio.
    * Eventos: `hola` {avisos}, `estado` {reporte, pais, datos}, `mio` {reporte}
-   * (relee tu estado de ese reporte) y `avisos` (tienes una notificación nueva).
+   * (relee tu estado de ese reporte) y `apariencia` {apariencia} (la cambió un
+   * desarrollador para todos).
    */
   @Get()
   abrir(@Usuario() usuario: UsuarioAutenticado, @Req() req: Request, @Res() res: Response): void {

@@ -9,5 +9,6 @@ import { EnVivoService } from './en-vivo.service.js';
 @Module({
   controllers: [EnVivoController],
   providers: [EnVivoService],
+  exports: [EnVivoService],
 })
 export class EnVivoModule {}
