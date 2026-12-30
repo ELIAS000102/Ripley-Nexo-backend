@@ -120,6 +120,44 @@ describe('Receta "simulada"', () => {
     expect(f.detalle.agendas[0]).toMatchObject({ agenda: 'Agenda RT', dia: '2026-11-09' });
   });
 
+  describe('Pickup RT con un feriado en medio: San Borja se entrega el 2-ene y se pickea el 31-dic', () => {
+    // El caso real del 2026-12-29: el 1-ene la agenda está cerrada, con asignado -1
+    const dias = [
+      dia('2026-12-30', 180, 180),
+      dia('2026-12-31', 150, 89),
+      dia('2027-01-01', -1, 0, false),
+      dia('2027-01-02', 88, 13),
+    ];
+    const sanBorja = (picking?: string | null) =>
+      filaSimulada(
+        pickup,
+        'San Borja',
+        entradas({
+          simulaciones: [
+            sim('RE', null),
+            sim('RT', '2027-01-02', picking === undefined ? {} : { traza: { recorrido: [{ picking }] } as never }),
+          ],
+          agendas: [agenda('picking', { codigo: '20074', servicio: 'RT' }, [{ agenda: 'RT', servicio: 'RT', dias }])],
+        }),
+        '2026-12-29',
+      );
+    const bien = { fecha: '2027-01-02', unidades: 89, capacidad: 150, porcentaje: 59 };
+
+    it('usa el día de picking del recorrido de la simulación', () => {
+      const f = sanBorja('31/12/2026');
+      expect(f).toMatchObject(bien);
+      expect(f.detalle.agendas[0]).toMatchObject({ dia: '2026-12-31', activo: true });
+    });
+
+    it('el simulador manda, aunque haya un día abierto más cercano a la entrega', () => {
+      expect(sanBorja('30/12/2026')).toMatchObject({ unidades: 180, capacidad: 180 });
+    });
+
+    it('sin ese dato, o si no tiene sentido, el último día abierto antes de la entrega', () => {
+      for (const picking of [undefined, null, '—', '05/01/2027']) expect(sanBorja(picking)).toMatchObject(bien);
+    });
+  });
+
   it('Site to Store mira la recepción del mismo día: San Borja ST el 12, 34 de 140', () => {
     const f = filaSimulada(
       sts,

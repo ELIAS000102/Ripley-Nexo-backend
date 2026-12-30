@@ -15,6 +15,7 @@ import type {
   SimulacionG12,
   TotalG12,
 } from './interfaces/g12.interface.js';
+import { diaDeRipley } from './leadtime-g12.js';
 
 /**
  * Las recetas del G12, sin Ripley ni base de datos: reciben lo ya leído y
@@ -254,7 +255,23 @@ export function permisoPorAgenda(
   return { simular: false, motivo: `No se simuló: la agenda de ${tipo} ${servicio} «${a.agenda}» ${estado}${otras}` };
 }
 
-/** Receta "simulada": la fecha del simulador y la capacidad de ese día */
+/**
+ * El día que se pickea lo que se entrega en `fecha`, según el recorrido de la
+ * simulación que la da. Null si no lo trae o no tiene sentido (después de la entrega).
+ */
+function pickingSimulado(simulaciones: SimulacionG12[], flujo: string, fecha: string): string | null {
+  const sim = simulaciones.find((s) => igual(s.servicio, flujo) && s.fecha === fecha);
+  const dia = (sim?.traza?.recorrido ?? []).map((t) => diaDeRipley(t.picking)).find(Boolean);
+  return dia && dia <= fecha ? dia : null;
+}
+
+/** Sin el dato del simulador: el último día abierto de la agenda antes de la entrega; si no hay, el anterior */
+function pickingPorAgenda(agenda: AgendaLeidaG12 | null, fecha: string): string {
+  const abiertos = (agenda?.dias ?? []).filter((d) => d.activo && d.fecha < fecha).map((d) => d.fecha);
+  return abiertos.sort().at(-1) ?? sumarDias(fecha, -1);
+}
+
+/** Receta "simulada": la fecha del simulador y la capacidad de ese día (con RT, la del día que se pickea) */
 export function filaSimulada(
   def: DefinicionComponente,
   nombre: string,
@@ -270,7 +287,8 @@ export function filaSimulada(
   fila.fecha = fecha;
   fila.leadTime = leadTime(hoy, fecha);
 
-  const dia = fecha && flujo && def.diaAnterior?.some((s) => igual(s, flujo)) ? sumarDias(fecha, -1) : fecha;
+  const conPicking = !!fecha && !!flujo && !!def.diaDePicking?.some((s) => igual(s, flujo));
+  const dia = conPicking ? pickingSimulado(e.simulaciones, flujo!, fecha!) : fecha;
 
   if (e.agendas.length) {
     // Solo los cuadros con flujos alternativos (RE/RT, SE/ST) eligen agenda por
@@ -278,12 +296,13 @@ export function filaSimulada(
     const elegidas = agendasDeLaFila(e.agendas, def.prioridad?.length ? flujo : null);
     if (!elegidas.length) fila.detalle.avisos.push(`Ninguna agenda de la fila es del servicio ${flujo ?? ''}.`);
     for (const { item, agenda, aviso } of elegidas) {
-      const detalle = detalleAgenda(item, agenda, dia, aviso);
+      const suDia = conPicking ? (dia ?? pickingPorAgenda(agenda, fecha!)) : dia;
+      const detalle = detalleAgenda(item, agenda, suDia, aviso);
       fila.detalle.agendas.push(detalle);
       if (aviso) fila.detalle.avisos.push(aviso);
       if (agenda) {
-        fila.unidades = (fila.unidades ?? 0) + (dia ? (detalle.ocupado ?? 0) : 0);
-        fila.capacidad = (fila.capacidad ?? 0) + (dia ? (detalle.asignado ?? 0) : 0);
+        fila.unidades = (fila.unidades ?? 0) + (suDia ? (detalle.ocupado ?? 0) : 0);
+        fila.capacidad = (fila.capacidad ?? 0) + (suDia ? (detalle.asignado ?? 0) : 0);
       }
     }
   } else if (e.fijas.length) {

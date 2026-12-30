@@ -25,10 +25,12 @@ export interface DefinicionComponente {
    */
   prioridad?: string[];
   /**
-   * Servicios cuya capacidad se mira el día ANTES de la fecha: en un retiro RT
-   * lo que se entrega un día se pickea el anterior.
+   * Servicios cuya capacidad se mira el día en que se PICKEA, no el de la
+   * fecha: en un retiro RT lo que se entrega un día se pickeó antes. El día lo
+   * da el recorrido de la simulación; casi siempre es el anterior, pero con un
+   * feriado en medio, no (2026-12-29).
    */
-  diaAnterior?: string[];
+  diaDePicking?: string[];
   /** Solo de lunes a viernes (SE express); el fin de semana sale OFF */
   soloLaborables?: boolean;
   /**
@@ -105,7 +107,7 @@ export const COMPONENTES_G12: DefinicionComponente[] = [
     receta: 'simulada',
     tipos: ['simulacion', 'picking'],
     prioridad: ['RE', 'RT'],
-    diaAnterior: ['RT'],
+    diaDePicking: ['RT'],
   },
   {
     clave: 'pickup_provincia',
@@ -113,7 +115,7 @@ export const COMPONENTES_G12: DefinicionComponente[] = [
     receta: 'simulada',
     tipos: ['simulacion', 'picking'],
     prioridad: ['RE', 'RT'],
-    diaAnterior: ['RT'],
+    diaDePicking: ['RT'],
   },
   {
     clave: 'sts_lima',
