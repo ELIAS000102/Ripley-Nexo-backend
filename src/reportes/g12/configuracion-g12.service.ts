@@ -187,7 +187,14 @@ export class ConfiguracionG12Service {
       anterior.configuracion ? sinAjustesVencidos(completar(anterior.configuracion), hoy) : null,
       configuracion,
     );
-    await this.cuadros.olvidar(pais, cambiados);
+    // Ya está guardada: si esto falla se avisa, pero no se responde error (el panel creería que no se guardó)
+    let aviso: string | null = null;
+    try {
+      await this.cuadros.olvidar(pais, cambiados);
+    } catch (e) {
+      this.logger.warn(`Configuración del G12 de ${pais} guardada, sin vaciar sus cuadros: ${(e as Error).message}`);
+      aviso = 'No se pudieron vaciar las tablas que cambiaron: siguen con lo de antes hasta que las actualices.';
+    }
     // Los ids de lo que ya no está (un ítem cambiado tiene otra firma) se olvidan;
     // los de lo que no cambió se quedan. Lo nuevo se consulta en la próxima actualización
     await this.ids?.limpiar(pais, configuracion);
@@ -202,7 +209,7 @@ export class ConfiguracionG12Service {
       { pais, cuadros: resumir(configuracion) },
     );
 
-    return { pais, actualizadoEn, cuadros: resumir(configuracion), cuadrosCambiados: cambiados };
+    return { pais, actualizadoEn, cuadros: resumir(configuracion), cuadrosCambiados: cambiados, aviso };
   }
 
   /**

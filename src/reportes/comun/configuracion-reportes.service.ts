@@ -70,6 +70,9 @@ export class ConfiguracionReportesService {
    * cuándo (`motivo: 'version'`), para no pisar sus cambios sin avisar
    * (2026-11-16). Se comprueba en la misma escritura: dos que guardan a la vez
    * no pueden pasar los dos.
+   *
+   * Si lo guardado ya es justo lo que llega, no hay choque (2026-12-30): es un
+   * guardado cuya respuesta no llegó al panel, y repetirlo tiene que salir bien.
    */
   async guardar<T>(
     tipo: TipoReporte,
@@ -95,6 +98,8 @@ export class ConfiguracionReportesService {
       const fila = ((data ?? []) as Array<{ actualizado_en: string }>)[0];
       if (fila) return fila.actualizado_en;
       const actual = await this.leer(tipo, pais);
+      if (actual.actualizadoEn && mismoContenido(actual.configuracion, configuracion)) return actual.actualizadoEn;
+      const propio = !!usuario.email && actual.actualizadoPor === usuario.email;
       const cuando = actual.actualizadoEn
         ? new Date(actual.actualizadoEn).toLocaleString('es-PE', {
             timeZone: pais === 'CL' ? 'America/Santiago' : 'America/Lima',
@@ -108,7 +113,11 @@ export class ConfiguracionReportesService {
       throw new ConflictException({
         statusCode: 409,
         motivo: 'version',
-        message: `${actual.actualizadoPor ?? 'Otra persona'} guardó esta configuración${cuando ? ` el ${cuando}` : ''}, después de que abrieras la tuya.`,
+        message: propio
+          ? `Tú guardaste esta configuración${cuando ? ` el ${cuando}` : ''} desde otra ventana, después de abrir esta.`
+          : `${actual.actualizadoPor ?? 'Otra persona'} guardó esta configuración${cuando ? ` el ${cuando}` : ''}, después de que abrieras la tuya.`,
+        /** La guardó quien intenta guardar, desde otra ventana */
+        propio,
         actualizadoPor: actual.actualizadoPor,
         actualizadoEn: actual.actualizadoEn,
       });
@@ -149,4 +158,15 @@ export class ConfiguracionReportesService {
     }
     falloSupabase(this.logger, error, accion);
   }
+}
+
+/** Si dos configuraciones dicen lo mismo: el jsonb devuelve las claves en otro orden y sin las vacías */
+function mismoContenido(a: unknown, b: unknown): boolean {
+  const texto = (x: unknown) =>
+    JSON.stringify(x, (_clave, v: unknown) =>
+      v && typeof v === 'object' && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v).sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0)))
+        : v,
+    );
+  return texto(a) === texto(b);
 }

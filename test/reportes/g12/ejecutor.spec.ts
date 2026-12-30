@@ -1320,9 +1320,13 @@ describe('Riesgos de la revisión (2026-11-16)', () => {
     const deAna = await configuracion.guardar('PE', config() as never, ANA, 'x');
     expect(deAna.actualizadoEn).not.toBe('x');
 
-    const conflicto = await configuracion.guardar('PE', config() as never, LUIS, 'x').catch((e) => e);
+    const deLuis = {
+      ...config(),
+      componentes: [{ ...config().componentes[0], filas: [{ nombre: 'A' }, { nombre: 'B' }] }],
+    };
+    const conflicto = await configuracion.guardar('PE', deLuis as never, LUIS, 'x').catch((e) => e);
     expect(conflicto).toBeInstanceOf(ConflictException);
-    expect(conflicto.getResponse()).toMatchObject({ motivo: 'version', actualizadoPor: 'ana@r.pe' });
+    expect(conflicto.getResponse()).toMatchObject({ motivo: 'version', actualizadoPor: 'ana@r.pe', propio: false });
     expect(conflicto.message).toMatch(/ana@r\.pe guardó esta configuración/);
     expect(tablas.reportes[0].actualizado_por).toBe('ana@r.pe');
 
@@ -1330,6 +1334,32 @@ describe('Riesgos de la revisión (2026-11-16)', () => {
     await configuracion.guardar('PE', config() as never, LUIS, deAna.actualizadoEn);
     await configuracion.guardar('PE', config() as never, ANA);
     expect(tablas.reportes[0].actualizado_por).toBe('ana@r.pe');
+  });
+
+  it('repetir un guardado que ya llegó sale bien; si es otro cambio propio desde otra ventana, el 409 lo dice', async () => {
+    const { configuracion, tablas } = montar({ config: config() });
+    const primero = await configuracion.guardar('PE', config() as never, ANA, 'x');
+
+    // La respuesta se perdió y el panel lo repite con la versión de antes: no choca con ella misma
+    const repetido = await configuracion.guardar('PE', config() as never, ANA, 'x');
+    expect(repetido.actualizadoEn).toBe(primero.actualizadoEn);
+    expect(tablas.reportes[0].actualizado_en).toBe(primero.actualizadoEn);
+
+    const otro = {
+      ...config(),
+      componentes: [{ ...config().componentes[0], filas: [{ nombre: 'A' }, { nombre: 'B' }] }],
+    };
+    const conflicto = await configuracion.guardar('PE', otro as never, ANA, 'x').catch((e) => e);
+    expect(conflicto.getResponse()).toMatchObject({ motivo: 'version', propio: true });
+    expect(conflicto.message).toMatch(/^Tú guardaste esta configuración .* desde otra ventana/);
+  });
+
+  it('si falla vaciar los cuadros, la configuración queda guardada y se avisa: no responde error', async () => {
+    const { configuracion, cuadros } = montar({ config: config() });
+    vi.spyOn(cuadros, 'olvidar').mockRejectedValue(new Error('sin red'));
+    const r = await configuracion.guardar('PE', config() as never, ANA, 'x');
+    expect(r.actualizadoEn).not.toBe('x');
+    expect(r.aviso).toMatch(/No se pudieron vaciar/);
   });
 
   it('la configuración trae los valores por defecto, para que el panel no tenga su propia copia', async () => {
