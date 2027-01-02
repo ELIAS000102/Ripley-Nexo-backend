@@ -11,7 +11,7 @@ import {
   ConsultaStateResponse,
   FilaActualizacion,
   MetodoEntrega,
-  OpcionRef,
+  ReferenciasConsulta,
 } from './interfaces/opl-masivo.interface.js';
 
 /**
@@ -95,58 +95,63 @@ export class OplMasivoService {
     return description ? `${code} - ${description}` : code;
   }
 
-  private async armarPayloadConsulta(dto: ConsultarOplDto, pais: string): Promise<ConsultaStatePayload> {
+  /** El método de entrega con sus tipos de servicio y todos los orígenes de stock, con sus ids de Ripley */
+  async referencias(deliveryCode: string, pais = 'PE'): Promise<ReferenciasConsulta> {
     const [metodos, catalogo] = await Promise.all([
       this.traerDelivery(pais),
       this.traerCatalogo(this.CATALOGO_ORIGENES, pais),
     ]);
 
-    const metodo = metodos.find((m) => m.code === dto.deliveryCode);
+    const metodo = metodos.find((m) => m.code === deliveryCode);
 
     if (!metodo) {
-      throw new NotFoundException(`No existe el método de entrega ${dto.deliveryCode}`);
+      throw new NotFoundException(`No existe el método de entrega ${deliveryCode}`);
     }
-
-    const servicios: OpcionRef[] = (metodo.typeOfServices ?? []).map((s) => ({
-      id: s.id,
-      code: s.code,
-      label: s.code,
-    }));
-
-    const servicio = servicios.find((s) => s.code === dto.serviceCode);
-
-    if (!servicio) {
-      throw new NotFoundException(`El método ${dto.deliveryCode} no tiene el servicio ${dto.serviceCode}`);
-    }
-
-    const disponibles = catalogo?.parameters ?? [];
-    const origenes: OpcionRef[] = dto.origenes.map((code) => {
-      const p = disponibles.find((x) => x.code === code);
-
-      if (!p?.code) {
-        throw new BadRequestException(`Origen de stock desconocido: ${code}`);
-      }
-      return { id: p.id, code: p.code, label: p.label };
-    });
 
     return {
-      deliveryMethod: {
+      metodo: {
         id: metodo.id,
         code: metodo.code,
         label: this.etiqueta(metodo.code, metodo.description),
-        typeOfServices: servicios,
+        typeOfServices: (metodo.typeOfServices ?? []).map((s) => ({ id: s.id, code: s.code, label: s.code })),
       },
-      typeOfService: servicio,
-      typeOfWarehouse: origenes,
+      origenes: (catalogo?.parameters ?? [])
+        .filter((p): p is typeof p & { code: string } => !!p.code)
+        .map((p) => ({ id: p.id, code: p.code, label: p.label })),
     };
+  }
+
+  /** El body de la consulta de un tipo de servicio; sin `origenes`, con todos los de las referencias */
+  private payloadConsulta(ref: ReferenciasConsulta, serviceCode: string, origenes?: string[]): ConsultaStatePayload {
+    const servicio = ref.metodo.typeOfServices.find((s) => s.code === serviceCode);
+
+    if (!servicio) {
+      throw new NotFoundException(`El método ${ref.metodo.code} no tiene el servicio ${serviceCode}`);
+    }
+
+    const elegidos = (origenes ?? ref.origenes.map((o) => o.code)).map((code) => {
+      const origen = ref.origenes.find((o) => o.code === code);
+      if (!origen) throw new BadRequestException(`Origen de stock desconocido: ${code}`);
+      return origen;
+    });
+
+    return { deliveryMethod: ref.metodo, typeOfService: servicio, typeOfWarehouse: elegidos };
   }
 
   // ---------- Paso 3: consultar agendas ----------
 
   /** Devuelve las agendas que coinciden con la selección */
   private async traerAgendas(dto: ConsultarOplDto, pais: string): Promise<AgendaState[]> {
-    const payload = await this.armarPayloadConsulta(dto, pais);
+    const referencias = await this.referencias(dto.deliveryCode, pais);
+    return this.pedirAgendas(this.payloadConsulta(referencias, dto.serviceCode, dto.origenes), pais);
+  }
 
+  /** Las agendas de un tipo de servicio, con todos los orígenes, sin volver a los catálogos: los ids ya se tienen */
+  async consultarConReferencias(ref: ReferenciasConsulta, serviceCode: string, pais = 'PE'): Promise<AgendaState[]> {
+    return this.pedirAgendas(this.payloadConsulta(ref, serviceCode), pais);
+  }
+
+  private async pedirAgendas(payload: ConsultaStatePayload, pais: string): Promise<AgendaState[]> {
     // Un POST que lee: por `postDeLectura`, o un simulacro lo cortaría
     const data = await this.ripley.postDeLectura<ConsultaStateResponse>(
       this.ripley.endpoint('routesState'),

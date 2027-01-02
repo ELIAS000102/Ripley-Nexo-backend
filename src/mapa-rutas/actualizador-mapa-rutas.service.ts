@@ -7,9 +7,18 @@ import { enParalelo } from '../nucleo/lotes.util.js';
 import { SupabaseService } from '../nucleo/supabase/supabase.service.js';
 import { cancelarActualizacion, EstadoPorPais, LATIDO_MS } from '../reportes/comun/actualizaciones.js';
 import { delUsuario, otrosReportesEnCurso, type OtroReporteEnCurso } from '../reportes/comun/turno-pais.js';
+import {
+  cambiosDeOpl,
+  conIds,
+  IdsMapaRutasService,
+  resumir,
+  SQL_IDS_MAPA,
+  zonasQueSeVen,
+} from './ids-mapa-rutas.service.js';
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
 import { DatosMapaRutasService, type ActualizacionMapa, type PasoMapa } from './datos-mapa-rutas.service.js';
 import { LecturasMapaRutasService } from './lecturas-mapa-rutas.service.js';
+import type { LugarIds, OplIds, RutaIds, RutasIds, ServicioRutaIds } from './interfaces/ids-mapa-rutas.interface.js';
 import type {
   FotoMapaRutas,
   LugarRipley,
@@ -18,9 +27,6 @@ import type {
   RutaFoto,
   ZonaMapa,
 } from './interfaces/mapa-rutas.interface.js';
-
-/** Los métodos de entrega cuyos servicios se cruzan con las rutas */
-const METODOS_SERVICIOS = ['DP'];
 
 /** Lo que el panel pregunta: barato, sin la foto */
 export interface EstadoMapaRutas {
@@ -43,6 +49,10 @@ export interface Leido {
   /** Zonas que fallaron: de ellas se conserva lo de la foto anterior */
   fallidas: string[];
   error: string | null;
+  /** Los ids de sus rutas, para guardarlos (la lectura de una persona no los guarda) */
+  ids?: { rutas: RutaIds[]; volumenes: RutasIds['volumenes'] };
+  /** Sus ids y los de sus zonas, si hubo que buscarlos esta vez */
+  buscados?: OplIds;
 }
 
 /**
@@ -50,11 +60,13 @@ export interface Leido {
  * reportes. Quien pulsa recibe respuesta al momento y puede cerrar la pestaña;
  * el backend sigue con su token y, al terminar, publica la foto para todos.
  *
- * Lee solo los OPL de la configuración del mapa: sus zonas, los distritos de
- * cada zona, el servicio de cada ruta (si la activación masiva lo da con el
- * mismo id) y, si aparece un distrito que la foto no conocía, el árbol de
- * regiones. Puede ser todo el país o un solo OPL; un OPL o una zona que falla
- * conserva lo de la foto anterior y queda anotado.
+ * Lee solo los OPL de la configuración del mapa: los distritos de cada zona, el
+ * servicio de cada ruta (si la activación masiva lo da con el mismo id) y, si
+ * aparece un distrito que no se conocía, el árbol de regiones. Los ids del OPL,
+ * de sus zonas y de la consulta de servicios son los guardados
+ * (`IdsMapaRutasService`): solo se buscan la primera vez o si con ellos una zona
+ * falla o se queda sin rutas. Puede ser todo el país o un solo OPL; un OPL o una
+ * zona que falla conserva lo de la foto anterior y queda anotado.
  */
 @Injectable()
 export class ActualizadorMapaRutasService {
@@ -76,6 +88,7 @@ export class ActualizadorMapaRutasService {
     private readonly datos: DatosMapaRutasService,
     private readonly rutas: RutasService,
     private readonly lecturas: LecturasMapaRutasService,
+    private readonly ids: IdsMapaRutasService,
     private readonly contexto: ContextoPeticion,
     private readonly supabase: SupabaseService,
   ) {}
@@ -101,7 +114,7 @@ export class ActualizadorMapaRutasService {
       const configurado = configurados.find((o) => o.code === code);
       if (!configurado)
         throw new BadRequestException(
-          `El OPL ${code} no está en la configuración del mapa: búscalo en «Rutas por OPL».`,
+          `El OPL ${code} no está en la configuración del mapa: búscalo en «Rutas › Por OPL».`,
         );
       objetivo = [configurado];
     } else if (que.grupos?.length) {
@@ -161,10 +174,11 @@ export class ActualizadorMapaRutasService {
       const avisos: string[] = [];
       try {
         const leidos: Leido[] = [];
+        const previa = await this.datos.leerFoto(a.pais);
         for (const [i, opl] of objetivo.entries()) {
           if (cancelada()) break;
           leidos.push(
-            await this.leerOpl(a, opl, pasos, i, () => {
+            await this.leerOpl(a, opl, previa, avisos, pasos[i], () => {
               hechas++;
               return this.datos
                 .latir(a.id, { hechas, total: pasos.reduce((n, p) => n + p.total, 0), actual: opl.nombre, pasos })
@@ -183,13 +197,17 @@ export class ActualizadorMapaRutasService {
         }
 
         await this.datos.latir(a.id, { actual: 'Uniendo las rutas con sus servicios y lugares' });
-        const previa = await this.datos.leerFoto(a.pais);
-        await this.ponerServicios(a.pais, leidos, avisos);
+        const servicios = await this.ponerServicios(a.pais, leidos, avisos);
         const configurados = await this.configuracion.opls(a.pais);
-        const foto = await this.armarFoto(a, usuario, configurados, leidos, previa, avisos);
+        const { lugares: lugaresIds } = await this.ids.leer(a.pais, ['lugares']);
+        const foto = await this.armarFoto(a, usuario, configurados, leidos, previa, avisos, lugaresIds);
 
         // Si la dieron por abandonada (o la cancelaron desde otro servidor) mientras tanto, no pisa lo que haya
         if (!(await this.datos.latir(a.id))) return;
+        await this.guardarIds(a.pais, usuario, configurados, leidos, foto, servicios, lugaresIds).catch((e: Error) => {
+          this.logger.warn(`Ids del mapa de ${a.pais}: ${e.message}`);
+          foto.avisos.push(`No se guardaron los ids: ${e.message}`);
+        });
         await this.datos.guardarFoto(foto);
         const fallaron = leidos.filter((l) => l.error).length;
         await this.datos.terminar(
@@ -210,37 +228,83 @@ export class ActualizadorMapaRutasService {
     });
   }
 
-  /** Las zonas al día de un OPL y los distritos de cada una, de dos en dos */
+  /**
+   * Los distritos de cada zona de un OPL, con los ids guardados. Sin ellos los busca
+   * antes. Y si con ellos una zona falla, o se queda sin las rutas que tenía en la
+   * foto, mira si en Ripley cambiaron las zonas del OPL y lee las nuevas.
+   */
   private async leerOpl(
     a: ActualizacionMapa,
-    opl: OplMapa,
-    pasos: PasoMapa[],
-    indice: number,
+    guardado: OplMapa,
+    previa: FotoMapaRutas | null,
+    avisos: string[],
+    paso: PasoMapa,
     avanzar: () => Promise<boolean>,
   ): Promise<Leido> {
-    const paso = pasos[indice];
-    let fresco: OplMapa;
-    try {
-      fresco = await this.configuracion.refrescarZonas(a.pais, opl);
-    } catch (e) {
-      paso.errores = paso.total || 1;
-      return {
-        opl,
-        zonas: opl.zonas,
-        rutas: [],
-        fallidas: opl.zonas.map((z) => z.mainZone),
-        error: (e as Error).message,
-      };
-    }
-    const zonas = opl.elegidas ? fresco.zonas.filter((z) => opl.elegidas!.includes(z.mainZone)) : fresco.zonas;
+    let opl = guardado;
+    let buscados: OplIds | undefined;
+    if (!guardado.idsEn)
+      try {
+        buscados = await this.ids.buscar(a.pais, guardado);
+        opl = conIds(guardado, buscados);
+      } catch (e) {
+        paso.errores = paso.total || 1;
+        return {
+          opl: guardado,
+          zonas: guardado.zonas,
+          rutas: [],
+          fallidas: guardado.zonas.map((z) => z.mainZone),
+          error: (e as Error).message,
+        };
+      }
+    let zonas = zonasQueSeVen(opl);
     paso.total = zonas.length;
-    paso.titulo = fresco.nombre;
+    paso.titulo = opl.nombre;
 
+    let { rutas, fallidas } = await this.leerZonas(a.pais, zonas, paso, avanzar);
+    const teniaRutas = new Set(previa?.rutas.filter((r) => r.opl === opl.code).map((r) => r.mainZone));
+    const conRutas = new Set(rutas.map((r) => r.mainZone));
+    if (guardado.idsEn && (!zonas.length || fallidas.length || zonas.some((z) => teniaRutas.has(z.mainZone) && !conRutas.has(z.mainZone))))
+      try {
+        const nuevos = await this.ids.buscar(a.pais, guardado);
+        const alDia = conIds(guardado, nuevos);
+        buscados = nuevos;
+        const cambio = cambiosDeOpl(guardado, alDia);
+        if (cambio) {
+          avisos.push(cambio);
+          const leidas = new Set(zonas.map((z) => z.mainZone));
+          opl = alDia;
+          zonas = zonasQueSeVen(alDia);
+          const faltan = zonas.filter((z) => !leidas.has(z.mainZone));
+          paso.total = paso.hechas + faltan.length;
+          const otras = await this.leerZonas(a.pais, faltan, paso, avanzar);
+          const siguen = new Set(zonas.map((z) => z.mainZone));
+          rutas = [...rutas.filter((r) => siguen.has(r.mainZone)), ...otras.rutas];
+          fallidas = [...fallidas.filter((z) => siguen.has(z)), ...otras.fallidas];
+        }
+      } catch {
+        // Queda lo leído con los ids guardados, con sus zonas fallidas anotadas
+      }
+
+    return {
+      opl,
+      zonas,
+      rutas: rutas.map((r) => aFoto(opl.code, r)),
+      fallidas,
+      error: fallidas.length
+        ? `${fallidas.length} de ${zonas.length} ${zonas.length === 1 ? 'zona falló' : 'zonas fallaron'}.`
+        : null,
+      ids: idsDeRutas(rutas),
+      buscados,
+    };
+  }
+
+  /** Los distritos de unas zonas, de dos en dos; las que fallan, aparte */
+  private async leerZonas(pais: string, zonas: ZonaMapa[], paso: PasoMapa, avanzar: () => Promise<boolean>) {
     const fallidas: string[] = [];
     const porZona = await enParalelo(zonas, 2, async (z) => {
       try {
-        const { rutas } = await this.rutas.listarRutas([z.mainZone], a.pais);
-        return rutas.map((r) => aFoto(opl.code, r));
+        return (await this.rutas.listarRutas([z.mainZone], pais)).rutas;
       } catch {
         fallidas.push(z.mainZone);
         paso.errores++;
@@ -250,35 +314,107 @@ export class ActualizadorMapaRutasService {
         await avanzar();
       }
     });
-    return {
-      opl: fresco,
-      zonas,
-      rutas: porZona.flat(),
-      fallidas,
-      error: fallidas.length
-        ? `${fallidas.length} de ${zonas.length} ${zonas.length === 1 ? 'zona falló' : 'zonas fallaron'}.`
-        : null,
-    };
+    return { rutas: porZona.flat(), fallidas };
   }
 
-  /** El servicio (SE, ST…) de cada ruta, si la activación masiva lo da con el mismo id (también para la lectura de una persona) */
-  async ponerServicios(pais: string, leidos: Leido[], avisos: string[]) {
+  /**
+   * El servicio (SE, ST…) de cada ruta, si la activación masiva lo da con el mismo id (también para la lectura
+   * de una persona). Devuelve los ids de esos servicios por ruta; null si no se pudieron leer todos.
+   */
+  async ponerServicios(pais: string, leidos: Leido[], avisos: string[]): Promise<RutasIds['servicios'] | null> {
     const couriers = leidos.map((l) => l.opl.id).filter((id): id is string => !!id);
-    if (!couriers.length || !leidos.some((l) => l.rutas.length)) return;
+    if (!couriers.length || !leidos.some((l) => l.rutas.length)) return null;
     try {
-      const { filas, consultas } = await this.lecturas.servicios(couriers, pais, METODOS_SERVICIOS);
+      const { filas, consultas } = await this.leerServicios(couriers, pais);
       const porRuta = new Map<string, Set<string>>();
+      const ids: Record<string, Map<string, ServicioRutaIds>> = {};
       for (const f of filas) {
         if (!porRuta.has(f.id)) porRuta.set(f.id, new Set());
         porRuta.get(f.id)!.add(f.typeOfService);
+        (ids[f.id] ??= new Map()).set(f.idService, [f.typeOfService, f.mainSchedule, f.idService]);
       }
       for (const l of leidos) for (const r of l.rutas) r.servicios = [...(porRuta.get(r.mainRoute) ?? [])].sort();
       const fallidas = consultas.filter((c) => c.error).length;
       if (fallidas)
         avisos.push(`No se pudieron leer los servicios de ${fallidas} de ${consultas.length} tipos de servicio.`);
+      return fallidas ? null : Object.fromEntries(Object.entries(ids).map(([ruta, s]) => [ruta, [...s.values()]]));
     } catch (e) {
       avisos.push(`No se pudieron leer los tipos de servicio: ${(e as Error).message}`);
+      return null;
     }
+  }
+
+  /**
+   * Los servicios de las rutas con los ids guardados del método, sus tipos y los
+   * orígenes de stock. Si no los hay, o con ellos no llega nada, se buscan en los
+   * catálogos de Ripley y se guardan.
+   */
+  private async leerServicios(couriers: string[], pais: string) {
+    const { consulta } = await this.ids.leer(pais, ['consulta']);
+    if (consulta) {
+      const r = await this.lecturas.servicios(couriers, pais, consulta);
+      if (r.consultas.some((c) => c.total)) return r;
+    }
+    const nuevas = await this.lecturas.referenciasServicios(pais);
+    const r = await this.lecturas.servicios(couriers, pais, nuevas);
+    await this.ids
+      .guardar(pais, { consulta: nuevas }, null)
+      .catch((e: Error) => this.logger.warn(`Ids de la consulta de servicios de ${pais}: ${e.message}`));
+    return r;
+  }
+
+  /**
+   * Los ids de esta actualización: los de los OPL que hubo que buscar, los de las
+   * rutas leídas (de lo que no se leyó o falló, los de antes) y los de sus lugares.
+   */
+  private async guardarIds(
+    pais: string,
+    usuario: UsuarioAutenticado,
+    configurados: OplMapa[],
+    leidos: Leido[],
+    foto: FotoMapaRutas,
+    servicios: RutasIds['servicios'] | null,
+    lugares: Record<string, LugarIds>,
+  ) {
+    const previos = await this.ids.leer(pais, ['opls', 'rutas']);
+    if (!previos.hayTabla) {
+      foto.avisos.push(`Los ids no se guardan. ${SQL_IDS_MAPA}`);
+      return;
+    }
+    const buscados = Object.fromEntries(leidos.flatMap((l) => (l.buscados ? [[l.opl.code, l.buscados]] : [])));
+    const opls = { ...previos.opls, ...buscados };
+    const leidoDe = new Map(leidos.map((l) => [l.opl.code, l]));
+    const porOpl: RutasIds['porOpl'] = {};
+    for (const { code } of configurados) {
+      const antes = previos.rutas.porOpl[code] ?? [];
+      const l = leidoDe.get(code);
+      porOpl[code] = l ? [...(l.ids?.rutas ?? []), ...antes.filter(([zona]) => l.fallidas.includes(zona))] : antes;
+    }
+    const usadas = new Set(Object.values(porOpl).flatMap((filas) => filas.map(([, ruta]) => ruta)));
+    const leidas = new Set(leidos.flatMap((l) => l.rutas.map((r) => r.mainRoute)));
+    const rutas: RutasIds = {
+      porOpl,
+      // De una ruta leída, los servicios de ahora (aunque sean ninguno); de las demás, los de antes
+      servicios: Object.fromEntries(
+        [...usadas].flatMap((ruta) => {
+          const suyos = servicios && leidas.has(ruta) ? servicios[ruta] : previos.rutas.servicios[ruta];
+          return suyos?.length ? [[ruta, suyos]] : [];
+        }),
+      ),
+      volumenes: Object.assign({}, previos.rutas.volumenes, ...leidos.map((l) => l.ids?.volumenes ?? {})),
+    };
+    await this.ids.guardar(
+      pais,
+      {
+        opls: Object.fromEntries(Object.entries(opls).filter(([code]) => code in porOpl)),
+        rutas,
+        lugares: Object.fromEntries(
+          Object.keys(foto.lugares).flatMap((id) => (lugares[id] ? [[id, lugares[id]]] : [])),
+        ),
+        resumen: resumir(rutas),
+      },
+      usuario.email ?? null,
+    );
   }
 
   /** La foto nueva: lo leído, y de la anterior lo que no se leyó esta vez (o falló) */
@@ -289,6 +425,7 @@ export class ActualizadorMapaRutasService {
     leidos: Leido[],
     previa: FotoMapaRutas | null,
     avisos: string[],
+    lugaresIds: Record<string, LugarIds>,
   ): Promise<FotoMapaRutas> {
     const ahora = new Date().toISOString();
     const leidoDe = new Map(leidos.map((l) => [l.opl.code, l]));
@@ -321,7 +458,7 @@ export class ActualizadorMapaRutasService {
       rutas.push(...l.rutas, ...rutasAntes.filter((r) => l.fallidas.includes(r.mainZone)));
     }
 
-    const lugares = await this.lugares(a.pais, rutas, previa, avisos);
+    const lugares = await this.lugares(a.pais, rutas, previa, avisos, lugaresIds);
     return {
       pais: a.pais,
       generado: ahora,
@@ -337,18 +474,24 @@ export class ActualizadorMapaRutasService {
   /**
    * Dónde cae cada distrito: de la foto anterior si ya los conocía todos; si no, del
    * árbol de regiones (guardado unas horas; si aun así falta alguno, se lee de nuevo).
+   * Con `lugaresIds` (los ids de región y provincia ya guardados), suma ahí los que falten.
    */
   async lugares(
     pais: string,
     rutas: RutaFoto[],
     previa: FotoMapaRutas | null,
     avisos: string[],
+    lugaresIds?: Record<string, LugarIds>,
   ): Promise<Record<string, LugarRipley>> {
     const ids = [...new Set(rutas.map((r) => r.distrito).filter(Boolean))];
     let conocidos: Record<string, LugarRipley> = previa?.lugares ?? {};
     for (const fresca of [false, true]) {
-      if (!ids.some((id) => !conocidos[id])) break;
+      // Los ids de región y provincia no valen una segunda lectura: el distrito puede no estar en el árbol
+      if (!ids.some((id) => !conocidos[id] || (!fresca && lugaresIds && !lugaresIds[id]))) break;
       const geografia = await this.lecturas.geografiaGuardada(pais, fresca);
+      if (lugaresIds)
+        for (const d of geografia)
+          lugaresIds[d.id] = { region: d.regionId, provincia: d.provinciaId, codigo: d.codigo };
       conocidos = {
         ...conocidos,
         ...Object.fromEntries(
@@ -372,11 +515,29 @@ const sinLeer = (o: OplMapa): OplFoto => ({
   code: o.code,
   nombre: o.nombre,
   color: o.color,
-  zonas: o.elegidas ? o.zonas.filter((z) => o.elegidas!.includes(z.mainZone)) : o.zonas,
+  zonas: zonasQueSeVen(o),
   leidoEn: null,
   error: null,
   buscado: false,
 });
+
+/** Los ids de unas rutas, y el nombre y código de sus volúmenes */
+function idsDeRutas(rutas: RutaDistrito[]): NonNullable<Leido['ids']> {
+  const volumenes: RutasIds['volumenes'] = {};
+  for (const r of rutas)
+    for (const v of [r.volumenMin, r.volumenMax]) if (v) volumenes[v.id] = { nombre: v.nombre, code: v.code };
+  return {
+    rutas: rutas.map((r) => [
+      r.mainZone,
+      r.mainRoute,
+      r.distrito.id,
+      r.formato?.id ?? null,
+      r.volumenMin?.id ?? null,
+      r.volumenMax?.id ?? null,
+    ]),
+    volumenes,
+  };
+}
 
 /** Una fila de rutas de despacho, como queda en la foto */
 export function aFoto(opl: string, r: RutaDistrito): RutaFoto {

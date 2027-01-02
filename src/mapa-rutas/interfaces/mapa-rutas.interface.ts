@@ -19,6 +19,8 @@ export interface OplMapa {
   color: string | null;
   /** El grupo en que está (lo pone la lectura; no se guarda dentro del OPL) */
   grupo?: string;
+  /** Cuándo se leyeron sus ids guardados (lo pone la lectura); sin él, la próxima actualización los busca */
+  idsEn?: string;
 }
 
 /** Un grupo de OPL de la configuración: se agregan poco a poco y cada persona elige cuáles ve */

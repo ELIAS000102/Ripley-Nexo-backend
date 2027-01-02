@@ -71,6 +71,79 @@ export class GuardarConfiguracionMapaRutasDto extends PaisDto {
   forzar?: boolean;
 }
 
+/** Una zona del editor, con su id */
+export class ZonaExportarDto {
+  @IsString()
+  mainZone: string;
+
+  @IsString()
+  nombre: string;
+}
+
+/** Un OPL del editor tal como está, para el Excel */
+export class OplExportarDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsOptional()
+  @IsString()
+  nombre?: string;
+
+  @IsOptional()
+  @IsString()
+  id?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => ZonaExportarDto)
+  zonas?: ZonaExportarDto[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  elegidas?: string[] | null;
+
+  @IsOptional()
+  @IsString()
+  color?: string | null;
+}
+
+export class GrupoExportarDto {
+  @IsOptional()
+  @IsString()
+  id?: string;
+
+  @IsString()
+  nombre: string;
+
+  @IsArray()
+  @ArrayMaxSize(60)
+  @ValidateNested({ each: true })
+  @Type(() => OplExportarDto)
+  opls: OplExportarDto[];
+}
+
+/** La configuración del editor, guardada o no, para exportarla */
+export class ExportarConfiguracionMapaRutasDto {
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => GrupoExportarDto)
+  grupos: GrupoExportarDto[];
+}
+
+/** «Actualizar ids»: todos los OPL del mapa o uno */
+export class ActualizarIdsMapaDto extends PaisDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(20)
+  opl?: string;
+}
+
 /** «Actualizar rutas»: todo el país, unos grupos (`grupos=a,b`) o un OPL de la configuración */
 export class ActualizarMapaRutasDto extends PaisDto {
   @IsOptional()

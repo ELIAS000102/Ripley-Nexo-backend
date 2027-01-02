@@ -7,8 +7,11 @@ import { ActualizadorMapaRutasService } from './actualizador-mapa-rutas.service.
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
 import { ConsultaMapaRutasService } from './consulta-mapa-rutas.service.js';
 import { DatosMapaRutasService } from './datos-mapa-rutas.service.js';
+import { ExcelMapaRutasService } from './excel-mapa-rutas.service.js';
+import { IdsMapaRutasService } from './ids-mapa-rutas.service.js';
 import { LecturasMapaRutasService } from './lecturas-mapa-rutas.service.js';
 import { MapaRutasController } from './mapa-rutas.controller.js';
+import { RefrescoIdsMapaRutasService } from './refresco-ids-mapa-rutas.service.js';
 
 /** Las rutas de despacho en el mapa: configuración por grupos, foto, su actualización a mano y la lectura de cada persona. */
 @Module({
@@ -17,9 +20,12 @@ import { MapaRutasController } from './mapa-rutas.controller.js';
   providers: [
     LecturasMapaRutasService,
     DatosMapaRutasService,
+    IdsMapaRutasService,
     ConfiguracionMapaRutasService,
     ActualizadorMapaRutasService,
     ConsultaMapaRutasService,
+    RefrescoIdsMapaRutasService,
+    ExcelMapaRutasService,
   ],
   exports: [ActualizadorMapaRutasService],
 })

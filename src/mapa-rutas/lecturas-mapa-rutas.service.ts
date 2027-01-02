@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { AgendaState } from '../configuracion/tipo-servicio/opl-masivo/interfaces/opl-masivo.interface.js';
+import type { AgendaState, ReferenciasConsulta } from '../configuracion/tipo-servicio/opl-masivo/interfaces/opl-masivo.interface.js';
 import { OplMasivoService } from '../configuracion/tipo-servicio/opl-masivo/opl-masivo.service.js';
 import { enParalelo } from '../nucleo/lotes.util.js';
 import type { RipleyListResponse } from '../ripley/interfaces/ripley.interface.js';
@@ -17,7 +17,15 @@ export interface DistritoRipley {
   distrito: string;
   /** El ubigeo en Perú, con el cero de delante */
   identifier: string;
+  regionId: string;
+  /** null en Chile */
+  provinciaId: string | null;
+  /** El código sin el cero de delante */
+  codigo: string;
 }
+
+/** El método de entrega cuyos servicios se cruzan con las rutas */
+const METODO_SERVICIOS = 'DP';
 
 /** Cuánto se guarda la geografía de un país para el mapa */
 const GEOGRAFIA_MS = 6 * 60 * 60_000;
@@ -70,49 +78,37 @@ export class LecturasMapaRutasService {
             provincia,
             distrito: comuna.name,
             identifier: comuna.identifier ?? '',
+            regionId: arbol.id ?? regiones[i].id,
+            provinciaId: provincia === null ? null : (comuna.province ?? null),
+            codigo: comuna.code ?? '',
           }))
         : [];
     });
   }
 
-  /**
-   * Las rutas de unos OPL según la activación masiva: una consulta por método y
-   * servicio, con todos los orígenes de stock. Ripley devuelve las de todos los
-   * OPL; se quedan las suyas. Una combinación que falla se anota y se sigue.
-   */
-  async servicios(couriers: string[], pais: string, metodos: string[]) {
-    const suyos = new Set(couriers);
-    const [todos, origenes] = await Promise.all([
-      this.masivo.listarMetodosEntrega(pais),
-      this.masivo.listarOrigenes(pais),
-    ]);
-    const elegidos = metodos.includes('TODOS') ? todos : todos.filter((m) => metodos.includes(m.code));
-    const combinaciones = elegidos.flatMap((m) => m.servicios.map((s) => ({ metodo: m.code, servicio: s.code })));
+  /** Los ids con que se piden los servicios de las rutas: el método DP con sus tipos y los orígenes de stock */
+  referenciasServicios(pais: string): Promise<ReferenciasConsulta> {
+    return this.masivo.referencias(METODO_SERVICIOS, pais);
+  }
 
-    const resultados = await enParalelo(combinaciones, 2, async (c) => {
+  /**
+   * Las rutas de unos OPL según la activación masiva: una consulta por tipo de
+   * servicio, con todos los orígenes de stock. Ripley devuelve las de todos los
+   * OPL; se quedan las suyas. Una consulta que falla se anota y se sigue.
+   */
+  async servicios(couriers: string[], pais: string, referencias: ReferenciasConsulta) {
+    const suyos = new Set(couriers);
+    const resultados = await enParalelo(referencias.metodo.typeOfServices, 2, async (s) => {
       try {
-        const filas: AgendaState[] = await this.masivo.consultarEstado({
-          pais,
-          deliveryCode: c.metodo,
-          serviceCode: c.servicio,
-          origenes: origenes.map((o) => o.code),
-        });
-        const suyas = filas.filter((f) => suyos.has(f.courier));
-        return { ...c, filas: suyas, total: filas.length, error: null as string | null };
+        const filas: AgendaState[] = await this.masivo.consultarConReferencias(referencias, s.code, pais);
+        return { filas: filas.filter((f) => suyos.has(f.courier)), total: filas.length, error: null as string | null };
       } catch (e) {
-        return { ...c, filas: [] as AgendaState[], total: 0, error: e instanceof Error ? e.message : String(e) };
+        return { filas: [] as AgendaState[], total: 0, error: e instanceof Error ? e.message : String(e) };
       }
     });
-
     return {
       filas: resultados.flatMap((r) => r.filas),
-      consultas: resultados.map((r) => ({
-        metodo: r.metodo,
-        servicio: r.servicio,
-        delOpl: r.filas.length,
-        total: r.total,
-        error: r.error,
-      })),
+      consultas: resultados.map(({ total, error }) => ({ total, error })),
     };
   }
 }

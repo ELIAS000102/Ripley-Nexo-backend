@@ -66,11 +66,16 @@ export class RutasService {
   }
 
   async listarZonas(courier: string, pais = 'PE') {
+    return (await this.zonasDeRipley(courier, pais)).map((z) => ({ mainZone: z.id, nombre: z.name }));
+  }
+
+  /** Las zonas de un OPL tal como las da Ripley, con todos sus ids */
+  async zonasDeRipley(courier: string, pais = 'PE'): Promise<MainZoneRow[]> {
     const data = await this.ripley.get<RipleyListResponse<MainZoneRow>>(this.ripley.endpoint('mainzones'), pais, {
       courier,
     });
 
-    return (data?.rows ?? []).map((z) => ({ mainZone: z.id, nombre: z.name }));
+    return data?.rows ?? [];
   }
 
   /**

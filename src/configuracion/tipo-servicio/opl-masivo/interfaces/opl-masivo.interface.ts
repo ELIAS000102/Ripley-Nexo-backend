@@ -39,6 +39,16 @@ export interface ConsultaStatePayload {
   typeOfWarehouse: OpcionRef[];
 }
 
+/**
+ * Lo que la consulta pide con sus ids de Ripley: un método de entrega con sus
+ * tipos de servicio y los orígenes de stock. Quien consulta a menudo lo guarda
+ * y no lo vuelve a buscar en los catálogos (el mapa de rutas).
+ */
+export interface ReferenciasConsulta {
+  metodo: OpcionRef & { typeOfServices: OpcionRef[] };
+  origenes: OpcionRef[];
+}
+
 /** Una agenda tal como la devuelve la consulta */
 export interface AgendaState {
   id: string;

@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { RutasService } from '../configuracion/rutas/rutas.service.js';
 import { enParalelo } from '../nucleo/lotes.util.js';
 import { aFoto, ActualizadorMapaRutasService, type Leido } from './actualizador-mapa-rutas.service.js';
+import { conIds, IdsMapaRutasService } from './ids-mapa-rutas.service.js';
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
 import { DatosMapaRutasService } from './datos-mapa-rutas.service.js';
 import type { EventoConsultaMapa, OplMapa, RutaFoto } from './interfaces/mapa-rutas.interface.js';
@@ -23,6 +24,7 @@ export class ConsultaMapaRutasService {
     private readonly actualizador: ActualizadorMapaRutasService,
     private readonly datos: DatosMapaRutasService,
     private readonly rutas: RutasService,
+    private readonly ids: IdsMapaRutasService,
   ) {}
 
   async *consultar(pais: string, code: string, seFue: () => boolean): AsyncGenerator<EventoConsultaMapa> {
@@ -31,12 +33,14 @@ export class ConsultaMapaRutasService {
     const base: OplMapa = configurado ?? { code, nombre: code, id: null, zonas: [], elegidas: null, color: null };
     yield { tipo: 'avance', hechas: 0, total: 0, actual: 'Leyendo sus zonas' };
 
-    let opl: OplMapa;
-    try {
-      opl = await this.configuracion.refrescarZonas(pais, base);
-    } catch (e) {
-      throw new BadRequestException((e as Error).message);
-    }
+    // Uno del mapa ya tiene sus zonas guardadas; los demás se buscan
+    let opl = base;
+    if (!base.idsEn)
+      try {
+        opl = conIds(base, await this.ids.buscar(pais, base));
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
     const zonas = opl.zonas;
     const total = zonas.length;
     yield { tipo: 'avance', hechas: 0, total, actual: zonas[0]?.nombre ?? opl.nombre };

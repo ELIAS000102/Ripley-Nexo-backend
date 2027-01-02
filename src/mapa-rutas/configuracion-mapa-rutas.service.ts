@@ -1,16 +1,16 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { RutasService } from '../configuracion/rutas/rutas.service.js';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ContextoPeticion } from '../nucleo/contexto/contexto-peticion.service.js';
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import { enParalelo } from '../nucleo/lotes.util.js';
 import { ConfiguracionReportesService } from '../reportes/comun/configuracion-reportes.service.js';
-import { CatalogosRipleyService } from '../ripley/catalogos.service.js';
 import { DatosMapaRutasService, ocupado } from './datos-mapa-rutas.service.js';
 import type { GuardarConfiguracionMapaRutasDto } from './dto/mapa-rutas.dto.js';
+import { conIds, IdsMapaRutasService, OplDesconocido } from './ids-mapa-rutas.service.js';
+import type { OplIds } from './interfaces/ids-mapa-rutas.interface.js';
 import type { ConfiguracionMapaRutas, GrupoMapa, OplMapa } from './interfaces/mapa-rutas.interface.js';
 
 /** Como mucho, OPL en el mapa de un país (entre todos sus grupos) */
-const MAXIMO_OPL = 60;
+export const MAXIMO_OPL = 60;
 
 /**
  * Qué OPL ve el mapa de rutas en cada país, como la configuración del G12 o de
@@ -19,22 +19,31 @@ const MAXIMO_OPL = 60;
  * qué grupos ve, y «Actualizar rutas» puede leer solo unos grupos.
  *
  * Al guardar se resuelven los ids de Ripley de cada OPL nuevo (la oficina y sus
- * zonas) y se guardan con él, para no buscarlos en cada actualización. Un OPL
- * que ya estaba (en cualquier grupo) conserva los suyos.
+ * zonas) y se guardan con él y en `mapa_rutas_ids`, para no buscarlos en cada
+ * actualización. Un OPL que ya estaba (en cualquier grupo) conserva los suyos. Al
+ * leer mandan los de `mapa_rutas_ids`, que son los últimos: así «Actualizar ids»
+ * no cambia la versión de la configuración mientras alguien la edita.
  */
 @Injectable()
 export class ConfiguracionMapaRutasService {
+  private readonly logger = new Logger(ConfiguracionMapaRutasService.name);
+
   constructor(
     private readonly configuraciones: ConfiguracionReportesService,
-    private readonly catalogos: CatalogosRipleyService,
-    private readonly rutas: RutasService,
+    private readonly ids: IdsMapaRutasService,
     private readonly datos: DatosMapaRutasService,
     private readonly auditoria: ContextoPeticion,
   ) {}
 
   async leer(pais: string) {
-    const fila = await this.configuraciones.leer<ConfiguracionMapaRutas>('mapa_rutas', pais);
-    const grupos = aGrupos(fila.configuracion);
+    const [fila, { opls: ids }] = await Promise.all([
+      this.configuraciones.leer<ConfiguracionMapaRutas>('mapa_rutas', pais),
+      this.ids.leer(pais, ['opls']),
+    ]);
+    const grupos = aGrupos(fila.configuracion).map((g) => ({
+      ...g,
+      opls: g.opls.map((o) => (ids[o.code] ? conIds(o, ids[o.code]) : o)),
+    }));
     return {
       pais,
       actualizadoPor: fila.actualizadoPor,
@@ -65,24 +74,27 @@ export class ConfiguracionMapaRutasService {
     const anterior = await this.leer(pais);
     const previos = new Map(anterior.opls.map((o) => [o.code, o]));
     const errores: string[] = [];
+    const nuevos: Record<string, OplIds> = {};
 
     const resolver = async (o: GuardarConfiguracionMapaRutasDto['grupos'][number]['opls'][number]): Promise<OplMapa | null> => {
       const code = o.code.trim();
       let base: OplMapa | undefined = previos.get(code);
       if (!base?.id) {
-        const oficina = await this.catalogos.oficinaExacta(code, pais, 'opl');
-        if (!oficina) {
-          errores.push(`No hay un OPL con código ${code} en Ripley ${pais}.`);
+        const nuevo: OplMapa = { code, nombre: code, id: null, zonas: [], elegidas: null, color: null };
+        try {
+          nuevos[code] = await this.ids.buscar(pais, nuevo);
+        } catch (e) {
+          if (!(e instanceof OplDesconocido)) throw e;
+          errores.push(e.message);
           return null;
         }
-        const zonas = await this.rutas.listarZonas(oficina.id, pais);
-        base = { code, nombre: oficina.name ?? code, id: oficina.id, zonas, elegidas: null, color: null };
+        base = conIds(nuevo, nuevos[code]);
       }
       const elegidas = o.zonas?.length ? [...new Set(o.zonas)] : null;
       const ajenas = (elegidas ?? []).filter((z) => !base.zonas.some((x) => x.mainZone === z));
       if (ajenas.length) errores.push(`${code}: ${ajenas.length === 1 ? 'una zona no es' : 'hay zonas que no son'} del OPL.`);
-      const { grupo: _grupo, ...sinGrupo } = base;
-      return { ...sinGrupo, elegidas, color: o.color ?? null };
+      const { grupo: _grupo, idsEn: _idsEn, ...propio } = base;
+      return { ...propio, elegidas, color: o.color ?? null };
     };
 
     const usados = new Set<string>();
@@ -98,6 +110,11 @@ export class ConfiguracionMapaRutasService {
       esperado: dto.forzar ? undefined : dto.version,
     });
 
+    // La configuración ya está guardada: si esto falla, los busca la próxima actualización
+    await this.ids
+      .sumarOpls(pais, nuevos, usuario.email ?? null)
+      .catch((e: Error) => this.logger.warn(`Ids de los OPL nuevos de ${pais}: ${e.message}`));
+
     const resumen = (lista: GrupoMapa[]) =>
       lista.map((g) => ({ grupo: g.nombre, opls: g.opls.map((o) => `${o.code}${o.elegidas ? ` (${o.elegidas.length} zonas)` : ''}`) }));
     this.auditoria.registrarCambio(anterior.grupos.length ? { pais, grupos: resumen(anterior.grupos) } : null, {
@@ -106,23 +123,6 @@ export class ConfiguracionMapaRutasService {
     });
 
     return { pais, actualizadoEn, grupos, opls: grupos.flatMap((g) => g.opls.map((o) => ({ ...o, grupo: g.id }))) };
-  }
-  /**
-   * Las zonas al día de un OPL ya configurado, para la actualización: Ripley pudo
-   * sumar o quitar zonas desde que se guardó. Van a la foto; la configuración no
-   * se toca (cambiaría su versión mientras alguien la edita).
-   */
-  async refrescarZonas(pais: string, opl: OplMapa): Promise<OplMapa> {
-    let id = opl.id;
-    let nombre = opl.nombre;
-    if (!id) {
-      const oficina = await this.catalogos.oficinaExacta(opl.code, pais, 'opl');
-      if (!oficina) throw new Error(`No hay un OPL con código ${opl.code} en Ripley ${pais}.`);
-      id = oficina.id;
-      nombre = oficina.name ?? nombre;
-    }
-    const zonas = await this.rutas.listarZonas(id, pais);
-    return { ...opl, id, nombre, zonas };
   }
 }
 
