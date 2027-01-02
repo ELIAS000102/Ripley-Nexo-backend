@@ -31,6 +31,7 @@ import {
   ActualizarMapaRutasDto,
   ConsultarOplMapaDto,
   ExportarConfiguracionMapaRutasDto,
+  ExportarRutasLugarDto,
   GuardarConfiguracionMapaRutasDto,
 } from './dto/mapa-rutas.dto.js';
 import { ExcelMapaRutasService } from './excel-mapa-rutas.service.js';
@@ -99,6 +100,16 @@ export class MapaRutasController {
       'Content-Disposition',
       `attachment; filename="configuracion-mapa-rutas-${pais}-${hoyEnPais(pais)}.xlsx"`,
     );
+    res.send(contenido);
+  }
+
+  /** POST /mapa-rutas/rutas/exportar?pais=PE {tipo, nombre, distritos, opls} → un .xlsx con las rutas guardadas que llegan a ese lugar */
+  @Post('rutas/exportar')
+  @HttpCode(200)
+  async exportarLugar(@Query() query: PaisDto, @Body() body: ExportarRutasLugarDto, @Res() res: Response) {
+    const { archivo, contenido } = await this.excel.exportarLugar(query.pais ?? 'PE', body);
+    res.setHeader('Content-Type', TIPO_XLSX);
+    res.setHeader('Content-Disposition', `attachment; filename="${archivo}"`);
     res.send(contenido);
   }
 

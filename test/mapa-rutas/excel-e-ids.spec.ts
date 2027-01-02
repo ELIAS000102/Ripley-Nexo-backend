@@ -54,6 +54,7 @@ const FOTO = {
       distrito: 'd1',
       nombre: 'Bellavista',
       activa: true,
+      frecuencia: [5, 1, 3],
       ultimaMilla: 1,
       formato: 'Horas',
       volumenMin: 'Chico',
@@ -63,13 +64,13 @@ const FOTO = {
   ],
 } as unknown as FotoMapaRutas;
 
-function montar(o: { grupos?: GrupoMapa[]; zonas?: (id: string) => string[]; enCurso?: boolean; sinTabla?: boolean } = {}) {
+function montar(o: { foto?: FotoMapaRutas; grupos?: GrupoMapa[]; zonas?: (id: string) => string[]; enCurso?: boolean; sinTabla?: boolean } = {}) {
   const grupos = o.grupos ?? GRUPOS;
   const i = montarIds({ guardados: GUARDADOS, zonas: o.zonas, sinTabla: o.sinTabla });
   const opls = () => grupos.flatMap((g) => g.opls);
   const configuracion = { leer: vi.fn(async () => ({ grupos, opls: opls() })), opls: vi.fn(async () => opls()) };
   const datos = {
-    leerFoto: vi.fn(async () => FOTO),
+    leerFoto: vi.fn(async () => o.foto ?? FOTO),
     enCurso: vi.fn(async () => (o.enCurso ? { usuarioEmail: 'beto@ripley.pe', pais: 'PE', hechas: 1, total: 4 } : null)),
   };
   const lecturas = {
@@ -117,7 +118,7 @@ describe('El Excel de la configuración del mapa', () => {
       ['1130', 'OPL 1130', 'Zona Z2', 'Sí', 'Z2', 'w-Z2'],
     ]);
     expect(filas(libro, 'Rutas')[1]).toEqual([
-      '1130', 'OPL 1130', 'Zona Z2', 'Bellavista', 'Sí', 1, 'Horas', 'Chico', 'Grande', 'SE',
+      'Lima', '1130', 'OPL 1130', 'Zona Z2', 'Callao', 'Callao', 'Bellavista', 'L X V', 'Sí', 1, 'Horas', 'Chico', 'Grande', 'SE',
       'id-1130', 'Z2', 'MR1', 'd1', 2, 'v-min', 'v-max',
     ]);
     expect(filas(libro, 'Servicios')[1].slice(3)).toEqual(['SE', 'MR1', 'agenda-1', 'servicio-1']);
@@ -224,5 +225,40 @@ describe('Actualizar ids', () => {
       ['2040', 0, null],
     ]);
     expect((await montar({ sinTabla: true }).refresco.resumen('PE')).falta).toContain('17-mapa-rutas-ids.sql');
+  });
+});
+
+describe('El Excel de las rutas de un lugar', () => {
+  const ruta = (opl: string, distrito: string, nombre: string) => ({ ...FOTO.rutas[0], opl, distrito, nombre, mainRoute: `R-${opl}-${distrito}` });
+  const foto = {
+    ...FOTO,
+    opls: [...FOTO.opls, { code: '2040', nombre: 'OPL 2040', zonas: [zona('Z2')] }, { code: '8000', nombre: 'Retirado', zonas: [zona('Z2')] }],
+    lugares: { ...FOTO.lugares, d2: { region: 'Lima', provincia: 'Lima', distrito: 'Ancón', identifier: '150102' } },
+    rutas: [ruta('8000', 'd1', 'Bellavista'), ruta('2040', 'd1', 'Bellavista'), FOTO.rutas[0], ruta('1130', 'd2', 'Ancón')],
+  } as unknown as FotoMapaRutas;
+  const pedir = (extra: object) =>
+    montar({ foto }).excel.exportarLugar('PE', { tipo: 'provincia', nombre: 'Lima y Callao', distritos: ['d1', 'd2'], opls: ['1130', '2040'], ...extra });
+
+  it('lleva solo los distritos y los OPL que se ven, por grupo, con sus ids', async () => {
+    const { archivo, contenido } = await pedir({});
+    expect(archivo).toMatch(/^rutas-provincia-lima-y-callao-PE-\d{4}-\d\d-\d\d\.xlsx$/);
+    const libro = await abrir(contenido);
+    expect(libro.worksheets.map((h) => h.name)).toEqual(['Rutas', 'Servicios', 'Ubicación']);
+    expect(filas(libro, 'Rutas').slice(1).map((f) => [f[0], f[1], f[6]])).toEqual([
+      ['Lima', '1130', 'Ancón'],
+      ['Lima', '1130', 'Bellavista'],
+      ['Lima', '2040', 'Bellavista'],
+    ]);
+    expect(filas(libro, 'Rutas')[2].slice(-7)).toEqual(['id-1130', 'Z2', 'MR1', 'd1', 2, 'v-min', 'v-max']);
+    expect(filas(libro, 'Ubicación')).toHaveLength(3);
+  });
+
+  it('un distrito, también con un OPL que ya no está en la configuración', async () => {
+    const libro = await abrir((await pedir({ tipo: 'distrito', nombre: 'Bellavista', distritos: ['d1'], opls: ['8000', '1130'] })).contenido);
+    expect(filas(libro, 'Rutas').slice(1).map((f) => f[2])).toEqual(['OPL 1130', 'Retirado']);
+  });
+
+  it('sin rutas lo dice', async () => {
+    await expect(pedir({ distritos: ['otro'] })).rejects.toThrow('No hay rutas guardadas que lleguen a Lima y Callao');
   });
 });

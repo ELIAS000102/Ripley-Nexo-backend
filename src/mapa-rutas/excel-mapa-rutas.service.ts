@@ -1,14 +1,19 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { enParalelo } from '../nucleo/lotes.util.js';
-import { plano } from '../nucleo/texto.js';
+import { hoyEnPais } from '../nucleo/fechas.js';
+import { plano, soloPalabras } from '../nucleo/texto.js';
 import { configuracionMapaAXlsx, xlsxAConfiguracionMapa, zonasElegidas } from './configuracion-mapa-rutas-xlsx.js';
 import { ConfiguracionMapaRutasService, MAXIMO_OPL } from './configuracion-mapa-rutas.service.js';
 import { DatosMapaRutasService } from './datos-mapa-rutas.service.js';
-import type { ExportarConfiguracionMapaRutasDto } from './dto/mapa-rutas.dto.js';
+import type { ExportarConfiguracionMapaRutasDto, ExportarRutasLugarDto } from './dto/mapa-rutas.dto.js';
 import { conIds, IdsMapaRutasService, OplDesconocido } from './ids-mapa-rutas.service.js';
 import type { GrupoMapa, OplMapa } from './interfaces/mapa-rutas.interface.js';
+import { rutasDeLugarAXlsx, type OplDeRutas } from './rutas-mapa-xlsx.js';
 
-/** La configuración del mapa en un Excel: sale con todos los ids guardados y vuelve al editor, sin guardarse */
+/**
+ * Los Excel del mapa: la configuración, que sale con todos los ids guardados y vuelve
+ * al editor sin guardarse, y las rutas que llegan a un lugar.
+ */
 @Injectable()
 export class ExcelMapaRutasService {
   constructor(
@@ -36,6 +41,32 @@ export class ExcelMapaRutasService {
       })),
     }));
     return configuracionMapaAXlsx(completos, pais, ids, foto);
+  }
+
+  /**
+   * Las rutas guardadas que llegan a un lugar del mapa, con sus ids. Qué distritos son y
+   * qué OPL se ven lo dice el panel: el mapa (con Lima y el Callao juntos) es suyo.
+   */
+  async exportarLugar(pais: string, { tipo, nombre, distritos, opls }: ExportarRutasLugarDto) {
+    const [ids, foto, { grupos }] = await Promise.all([
+      this.ids.leer(pais, ['lugares', 'rutas']),
+      this.datos.leerFoto(pais),
+      this.configuracion.leer(pais),
+    ]);
+    const enLugar = new Set(distritos);
+    const pedidos = new Set(opls);
+    const rutas = (foto?.rutas ?? []).filter((r) => enLugar.has(r.distrito) && pedidos.has(r.opl));
+    if (!foto || !rutas.length)
+      throw new BadRequestException(`No hay rutas guardadas que lleguen a ${nombre}: recarga la página y vuelve a intentarlo.`);
+    const configurados: OplDeRutas[] = grupos.flatMap((g) => g.opls.map((o) => ({ ...o, nombreGrupo: g.nombre })));
+    // Uno que salió de la configuración sigue en la foto hasta la próxima actualización
+    const sueltos = foto.opls
+      .filter((o) => !configurados.some((c) => c.code === o.code))
+      .map((o) => ({ code: o.code, nombre: o.nombre, id: null, zonas: o.zonas, nombreGrupo: '' }));
+    return {
+      archivo: `rutas-${tipo}-${soloPalabras(nombre).replaceAll(' ', '-')}-${pais}-${hoyEnPais(pais)}.xlsx`,
+      contenido: await rutasDeLugarAXlsx(pais, { opls: [...configurados, ...sueltos], rutas, foto, ids }),
+    };
   }
 
   /**

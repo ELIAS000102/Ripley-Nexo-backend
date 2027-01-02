@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs';
 import { plano, soloPalabras } from '../nucleo/texto.js';
 import type { IdsMapaRutas } from './interfaces/ids-mapa-rutas.interface.js';
 import type { FotoMapaRutas, GrupoMapa, OplMapa } from './interfaces/mapa-rutas.interface.js';
+import { FUENTE, hojaCon, hojasDeRutas, TINTA } from './rutas-mapa-xlsx.js';
 
 /**
  * La configuración del mapa de rutas en un Excel, como la del G12 y la del ST:
@@ -14,38 +15,7 @@ import type { FotoMapaRutas, GrupoMapa, OplMapa } from './interfaces/mapa-rutas.
  * - Los ids de Ripley van en gris, a la derecha, y al importar se ignoran.
  */
 
-const FUENTE = 'Calibri';
-const TINTA = 'FF1F2A44';
-const GRIS = 'FF8A94A6';
-
-type Columna = [titulo: string, ancho: number];
-type Celda = string | number | null | undefined;
-
 const HOJAS = { grupos: 'Grupos', opls: 'OPL', zonas: 'Zonas' } as const;
-
-/** Una hoja con su cabecera; las últimas `ids` columnas, en gris */
-function hojaCon(libro: ExcelJS.Workbook, nombre: string, columnas: Columna[], ids: Columna[], filas: Celda[][], informativa = false) {
-  const hoja = libro.addWorksheet(nombre, { properties: { tabColor: { argb: informativa ? GRIS : TINTA } } });
-  const todas = [...columnas, ...ids];
-  hoja.columns = todas.map(([, width]) => ({ width }));
-  const cabecera = hoja.getRow(1);
-  todas.forEach(([titulo], i) => {
-    const c = cabecera.getCell(i + 1);
-    c.value = titulo;
-    c.font = { name: FUENTE, bold: true, color: { argb: 'FFFFFFFF' } };
-    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: i >= columnas.length ? GRIS : TINTA } };
-    c.alignment = { vertical: 'middle' };
-  });
-  cabecera.height = 22;
-  hoja.views = [{ state: 'frozen', ySplit: 1 }];
-  for (const valores of filas) {
-    const fila = hoja.addRow(valores.map((v) => v ?? ''));
-    for (let i = columnas.length + 1; i <= todas.length; i++) fila.getCell(i).font = { name: FUENTE, color: { argb: GRIS } };
-  }
-  if (informativa && filas.length)
-    hoja.autoFilter = { from: { row: 1, column: 1 }, to: { row: filas.length + 1, column: todas.length } };
-  return hoja;
-}
 
 export async function configuracionMapaAXlsx(
   grupos: GrupoMapa[],
@@ -58,7 +28,6 @@ export async function configuracionMapaAXlsx(
   const opls = grupos.flatMap((g) => g.opls.map((o) => ({ ...o, nombreGrupo: g.nombre })));
   const oplDe = new Map(opls.map((o) => [o.code, o]));
   const rutas = (foto?.rutas ?? []).filter((r) => oplDe.has(r.opl));
-  const distrito = pais === 'CL' ? 'Comuna' : 'Distrito';
 
   const leeme = libro.addWorksheet('Léeme', { properties: { tabColor: { argb: 'FF79057E' } } });
   leeme.columns = [{ width: 26 }, { width: 110 }];
@@ -123,116 +92,7 @@ export async function configuracionMapaAXlsx(
     ),
   );
 
-  const clave = (zona: string, ruta: string, d: string) => `${zona}|${ruta}|${d}`;
-  const idsDeRuta = new Map(
-    Object.entries(ids.rutas.porOpl).flatMap(([code, filas]) =>
-      filas.map((f) => [`${code}|${clave(f[0], f[1], f[2])}`, f] as const),
-    ),
-  );
-  const zonaDe = (code: string, mainZone: string) =>
-    (foto?.opls.find((o) => o.code === code)?.zonas ?? oplDe.get(code)?.zonas ?? []).find((z) => z.mainZone === mainZone)
-      ?.nombre;
-  hojaCon(
-    libro,
-    'Rutas',
-    [
-      ['Código', 12],
-      ['OPL', 40],
-      ['Zona', 40],
-      [distrito, 26],
-      ['Activa', 9],
-      ['Última milla', 13],
-      ['Formato', 11],
-      ['Volumen mínimo', 18],
-      ['Volumen máximo', 18],
-      ['Servicios', 18],
-    ],
-    [
-      ['Id OPL (courier)', 28],
-      ['Id zona (mainZone)', 28],
-      ['Id ruta (mainRoute)', 28],
-      [`Id ${distrito.toLowerCase()}`, 28],
-      ['Id formato', 12],
-      ['Id volumen mínimo', 28],
-      ['Id volumen máximo', 28],
-    ],
-    rutas.map((r) => {
-      const f = idsDeRuta.get(`${r.opl}|${clave(r.mainZone, r.mainRoute, r.distrito)}`);
-      const o = oplDe.get(r.opl)!;
-      return [
-        r.opl,
-        o.nombre,
-        zonaDe(r.opl, r.mainZone),
-        r.nombre,
-        r.activa ? 'Sí' : 'No',
-        r.ultimaMilla,
-        r.formato,
-        r.volumenMin,
-        r.volumenMax,
-        r.servicios.join(', '),
-        o.id,
-        r.mainZone,
-        r.mainRoute,
-        r.distrito,
-        f?.[3],
-        f?.[4],
-        f?.[5],
-      ];
-    }),
-    true,
-  );
-
-  const rutasVistas = new Map(rutas.map((r) => [r.mainRoute, r]));
-  hojaCon(
-    libro,
-    'Servicios',
-    [['Código', 12], ['OPL', 40], ['Zona', 40], ['Servicio', 11]],
-    [['Id ruta (mainRoute)', 28], ['Id agenda (mainSchedule)', 28], ['Id servicio (idService)', 28]],
-    [...rutasVistas.values()].flatMap((r) =>
-      (ids.rutas.servicios[r.mainRoute] ?? []).map(([servicio, agenda, id]) => [
-        r.opl,
-        oplDe.get(r.opl)!.nombre,
-        zonaDe(r.opl, r.mainZone),
-        servicio,
-        r.mainRoute,
-        agenda,
-        id,
-      ]),
-    ),
-    true,
-  );
-
-  const lugares = [...new Set(rutas.map((r) => r.distrito))].flatMap((id) => {
-    const l = foto?.lugares[id];
-    return l ? [{ id, ...l, ids: ids.lugares[id] }] : [];
-  });
-  lugares.sort((a, b) =>
-    `${a.region}|${a.provincia ?? ''}|${a.distrito}`.localeCompare(`${b.region}|${b.provincia ?? ''}|${b.distrito}`, 'es'),
-  );
-  const conProvincia = pais !== 'CL';
-  hojaCon(
-    libro,
-    'Ubicación',
-    [
-      ['Región', 26],
-      ...(conProvincia ? [['Provincia', 26] as Columna] : []),
-      [distrito, 28],
-      [conProvincia ? 'Ubigeo' : 'Identificador', 14],
-      ['Código', 11],
-    ],
-    [['Id región', 28], ...(conProvincia ? [['Id provincia', 28] as Columna] : []), [`Id ${distrito.toLowerCase()}`, 28]],
-    lugares.map((l) => [
-      l.region,
-      ...(conProvincia ? [l.provincia] : []),
-      l.distrito,
-      l.identifier,
-      l.ids?.codigo,
-      l.ids?.region,
-      ...(conProvincia ? [l.ids?.provincia] : []),
-      l.id,
-    ]),
-    true,
-  );
+  hojasDeRutas(libro, pais, { opls, rutas, foto, ids });
 
   const c = ids.consulta;
   hojaCon(

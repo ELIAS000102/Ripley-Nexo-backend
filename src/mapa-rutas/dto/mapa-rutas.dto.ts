@@ -1,8 +1,10 @@
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsBoolean,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -133,6 +135,32 @@ export class ExportarConfiguracionMapaRutasDto {
   @ValidateNested({ each: true })
   @Type(() => GrupoExportarDto)
   grupos: GrupoExportarDto[];
+}
+
+/** Las rutas que llegan a lo que se mira en el mapa, para el Excel */
+export class ExportarRutasLugarDto {
+  @IsIn(['departamento', 'provincia', 'distrito', 'region', 'comuna'])
+  tipo: string;
+
+  /** «Lima y Callao»: para el nombre del archivo */
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  nombre: string;
+
+  /** Los ids de Ripley de sus distritos */
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(2000)
+  @IsString({ each: true })
+  distritos: string[];
+
+  /** Los códigos de los OPL que se ven (los de los grupos elegidos o del grupo abierto) */
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  opls: string[];
 }
 
 /** «Actualizar ids»: todos los OPL del mapa o uno */
