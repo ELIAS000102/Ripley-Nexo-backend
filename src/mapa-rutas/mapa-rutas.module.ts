@@ -7,6 +7,7 @@ import { ActualizadorMapaRutasService } from './actualizador-mapa-rutas.service.
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
 import { ConsultaMapaRutasService } from './consulta-mapa-rutas.service.js';
 import { DatosMapaRutasService } from './datos-mapa-rutas.service.js';
+import { EdicionMapaRutasService } from './edicion-mapa-rutas.service.js';
 import { ExcelMapaRutasService } from './excel-mapa-rutas.service.js';
 import { IdsMapaRutasService } from './ids-mapa-rutas.service.js';
 import { LecturasMapaRutasService } from './lecturas-mapa-rutas.service.js';
@@ -26,6 +27,7 @@ import { RefrescoIdsMapaRutasService } from './refresco-ids-mapa-rutas.service.j
     ConsultaMapaRutasService,
     RefrescoIdsMapaRutasService,
     ExcelMapaRutasService,
+    EdicionMapaRutasService,
   ],
   exports: [ActualizadorMapaRutasService],
 })

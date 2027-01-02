@@ -141,11 +141,12 @@ export class DatosMapaRutasService {
 
   // ───────── La foto de cada país ─────────
 
-  async guardarFoto(foto: FotoMapaRutas): Promise<void> {
+  /** `version`: cuándo cambió, si no es cuando se leyó entera (una zona editada desde el mapa) */
+  async guardarFoto(foto: FotoMapaRutas, version = foto.generado): Promise<void> {
     const { error } = await this.supabase.admin.from('mapa_rutas_fotos').upsert(
       {
         pais: foto.pais,
-        generado: foto.generado,
+        generado: version,
         usuario_email: foto.usuarioEmail,
         actualizacion_id: foto.actualizacionId,
         foto,

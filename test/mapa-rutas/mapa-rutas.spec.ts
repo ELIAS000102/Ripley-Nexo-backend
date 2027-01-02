@@ -8,6 +8,7 @@ import type { RutasService } from '../../src/configuracion/rutas/rutas.service.j
 import { ActualizadorMapaRutasService } from '../../src/mapa-rutas/actualizador-mapa-rutas.service.js';
 import { ConfiguracionMapaRutasService } from '../../src/mapa-rutas/configuracion-mapa-rutas.service.js';
 import { ConsultaMapaRutasService } from '../../src/mapa-rutas/consulta-mapa-rutas.service.js';
+import { EdicionMapaRutasService } from '../../src/mapa-rutas/edicion-mapa-rutas.service.js';
 import type { ActualizacionMapa, DatosMapaRutasService } from '../../src/mapa-rutas/datos-mapa-rutas.service.js';
 import type { LecturasMapaRutasService } from '../../src/mapa-rutas/lecturas-mapa-rutas.service.js';
 import { GuardarConfiguracionMapaRutasDto } from '../../src/mapa-rutas/dto/mapa-rutas.dto.js';
@@ -322,7 +323,7 @@ function montarActualizador(o: {
       if (f?.estado === 'en_curso') Object.assign(f, { estado, error: error ?? null });
     }),
     leerFoto: vi.fn(async () => foto),
-    guardarFoto: vi.fn(async (f: FotoMapaRutas) => {
+    guardarFoto: vi.fn(async (f: FotoMapaRutas, _version?: string) => {
       foto = f;
     }),
     versionFoto: vi.fn(async () => foto?.generado ?? null),
@@ -706,6 +707,84 @@ describe('Los ids guardados al actualizar', () => {
     expect((await m.lanzar()).estado).toBe('terminada');
     expect(m.foto()!.rutas).toHaveLength(3);
     expect(m.foto()!.avisos.join()).toContain('17-mapa-rutas-ids.sql');
+  });
+});
+
+// ───────── Editar rutas desde el mapa ─────────
+
+describe('Editar rutas desde el mapa', () => {
+  const montar = (rutasPorZona: Record<string, RutaDistrito[] | Error> = {}) =>
+    montarActualizador({
+      configurados: [opl('1130', ['Z1', 'Z2']), opl('2040', ['Z3'])],
+      rutasPorZona: {
+        Z1: [ruta('Z1', 'R1', 'd1'), ruta('Z1', 'R1', 'd2')],
+        Z2: [ruta('Z2', 'R2', 'd3')],
+        Z3: [ruta('Z3', 'R3', 'd2')],
+        ...rutasPorZona,
+      },
+      servicios: [{ id: 'R1', typeOfService: 'SE' }],
+      geografia: GEO,
+    });
+  const editada = { ...ruta('Z1', 'R1', 'd1', false), frecuencia: [2], volumenMax: { id: 's9', nombre: 'Grande', code: '40' } };
+  const zona = [editada, ruta('Z1', 'R1', 'd2')];
+  const edicion = (m: ReturnType<typeof montar>, guardarRutas: unknown) =>
+    new EdicionMapaRutasService({ guardarRutas } as unknown as RutasService, m.s);
+  const dtoZ1 = { pais: 'PE', mainZone: 'Z1', cambios: [{ distrito: 'd1', activa: false }] };
+
+  it('guarda en Ripley y cambia solo esa zona en las rutas guardadas, con sus servicios y sus ids', async () => {
+    const m = montar();
+    await m.lanzar();
+    const antes = m.foto()!;
+    const r = await edicion(m, vi.fn(async () => ({ guardados: 1, rutas: zona }))).guardar(dtoZ1, 'ana@ripley.pe');
+    expect(r.guardados).toBe(1);
+    const f = m.foto()!;
+    expect(f.rutas.map((x) => `${x.mainZone}/${x.distrito}`)).toEqual(antes.rutas.map((x) => `${x.mainZone}/${x.distrito}`));
+    expect(f.rutas[0]).toMatchObject({ opl: '1130', activa: false, frecuencia: [2], volumenMax: 'Grande', servicios: ['SE'] });
+    expect(f.rutas.slice(2)).toEqual(antes.rutas.slice(2));
+    // Cuándo se leyó todo no cambia; la versión que miran los paneles, sí
+    expect(f.generado).toBe(antes.generado);
+    expect(m.datos.guardarFoto.mock.lastCall![1]).toEqual(expect.any(String));
+    expect(m.fila()!.rutas.porOpl['1130']).toContainEqual(['Z1', 'R1', 'd1', 1, 's1', 's9']);
+    expect(m.fila()!.rutas.porOpl['1130']).toHaveLength(3);
+    expect(m.fila()!.rutas.volumenes.s9).toEqual({ nombre: 'Grande', code: '40' });
+  });
+
+  it('si otra persona lo cambió antes, el mapa se pone al día y el 409 sigue su camino', async () => {
+    const m = montar();
+    await m.lanzar();
+    const choque = new ConflictException({ message: 'x', motivo: 'ruta', rutas: zona });
+    await expect(edicion(m, vi.fn().mockRejectedValue(choque)).guardar(dtoZ1, null)).rejects.toBe(choque);
+    expect(m.foto()!.rutas[0].frecuencia).toEqual([2]);
+  });
+
+  it('una zona que no está en el mapa, o un fallo del mapa, no estropea lo guardado en Ripley', async () => {
+    const m = montar();
+    await m.lanzar();
+    const veces = m.datos.guardarFoto.mock.calls.length;
+    const e = edicion(m, vi.fn(async () => ({ guardados: 1, rutas: [ruta('Z8', 'R8', 'd1')] })));
+    await e.guardar({ ...dtoZ1, mainZone: 'Z8' }, null);
+    expect(m.datos.guardarFoto).toHaveBeenCalledTimes(veces);
+    m.datos.leerFoto.mockRejectedValueOnce(new Error('sin red'));
+    expect((await e.guardar(dtoZ1, null)).guardados).toBe(1);
+  });
+
+  it('lo editado mientras se actualiza no lo pisa lo que se había leído antes', async () => {
+    const m = montar();
+    await m.lanzar();
+    // Se edita la zona Z1 (ya leída) y la Z3 cuando se están leyendo los servicios
+    m.lecturas.servicios.mockImplementationOnce(async () => {
+      await m.s.retocar('PE', 'Z1', zona, null);
+      await m.s.retocar('PE', 'Z3', [ruta('Z3', 'R3', 'd2', false)], null);
+      return { filas: [], consultas: [{ total: 9, error: null }] };
+    });
+    await m.lanzar({ opl: '1130' });
+    const de = (z: string) => m.foto()!.rutas.find((r) => r.mainZone === z)!;
+    expect(de('Z1')).toMatchObject({ distrito: 'd1', activa: false, frecuencia: [2] });
+    expect(de('Z3').activa).toBe(false);
+    expect(m.fila()!.rutas.porOpl['1130']).toContainEqual(['Z1', 'R1', 'd1', 1, 's1', 's9']);
+    // Y la siguiente actualización vuelve a mandar lo que diga Ripley
+    await m.lanzar();
+    expect(de('Z1').activa).toBe(true);
   });
 });
 

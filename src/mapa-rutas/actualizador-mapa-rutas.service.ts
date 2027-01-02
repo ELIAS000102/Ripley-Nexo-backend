@@ -72,6 +72,10 @@ export interface Leido {
 export class ActualizadorMapaRutasService {
   private readonly logger = new Logger(ActualizadorMapaRutasService.name);
   private readonly enMarcha = new Map<string, { cancelar: string | null; corrida?: Promise<void> }>();
+  /** Las zonas editadas desde el mapa mientras se actualiza: pudieron leerse antes del cambio */
+  private retoques: { pais: string; mainZone: string; rutas: RutaDistrito[] }[] = [];
+  /** La última escritura de la foto de cada país: la siguiente espera, para no pisarla */
+  private readonly escrituras = new Map<string, Promise<unknown>>();
   /** Lo del país, igual para todos: muchos paneles preguntando a la vez son una sola lectura */
   private readonly estados = new EstadoPorPais<EstadoPaisMapa>(async (pais) => {
     const [enCurso, ultima, version, otros] = await Promise.all([
@@ -200,15 +204,25 @@ export class ActualizadorMapaRutasService {
         const servicios = await this.ponerServicios(a.pais, leidos, avisos);
         const configurados = await this.configuracion.opls(a.pais);
         const { lugares: lugaresIds } = await this.ids.leer(a.pais, ['lugares']);
-        const foto = await this.armarFoto(a, usuario, configurados, leidos, previa, avisos, lugaresIds);
 
-        // Si la dieron por abandonada (o la cancelaron desde otro servidor) mientras tanto, no pisa lo que haya
-        if (!(await this.datos.latir(a.id))) return;
-        await this.guardarIds(a.pais, usuario, configurados, leidos, foto, servicios, lugaresIds).catch((e: Error) => {
-          this.logger.warn(`Ids del mapa de ${a.pais}: ${e.message}`);
-          foto.avisos.push(`No se guardaron los ids: ${e.message}`);
+        const publicada = await this.escribiendo(a.pais, async () => {
+          for (const l of leidos) this.conRetoques(a.pais, l);
+          // La anterior, otra vez: pudieron editar una zona de un OPL que no se leyó ahora
+          const anterior = this.retoques.length ? await this.datos.leerFoto(a.pais) : previa;
+          const foto = await this.armarFoto(a, usuario, configurados, leidos, anterior, avisos, lugaresIds);
+
+          // Si la dieron por abandonada (o la cancelaron desde otro servidor) mientras tanto, no pisa lo que haya
+          if (!(await this.datos.latir(a.id))) return false;
+          await this.guardarIds(a.pais, usuario, configurados, leidos, foto, servicios, lugaresIds).catch(
+            (e: Error) => {
+              this.logger.warn(`Ids del mapa de ${a.pais}: ${e.message}`);
+              foto.avisos.push(`No se guardaron los ids: ${e.message}`);
+            },
+          );
+          await this.datos.guardarFoto(foto);
+          return true;
         });
-        await this.datos.guardarFoto(foto);
+        if (!publicada) return;
         const fallaron = leidos.filter((l) => l.error).length;
         await this.datos.terminar(
           a.id,
@@ -223,9 +237,72 @@ export class ActualizadorMapaRutasService {
       } finally {
         clearInterval(latido);
         this.enMarcha.delete(a.id);
+        if (!this.enMarcha.size) this.retoques = [];
         this.estados.olvidar(a.pais);
       }
     });
+  }
+
+  /**
+   * Una zona editada desde el mapa, ya releída de Ripley: cambia sus rutas en la foto
+   * y sus ids, sin tocar lo demás ni cuándo se leyó todo. Si hay una actualización en
+   * marcha, también en lo que ella publique.
+   */
+  async retocar(pais: string, mainZone: string, rutas: RutaDistrito[], usuarioEmail: string | null): Promise<void> {
+    if (this.enMarcha.size)
+      this.retoques = [...this.retoques.filter((r) => r.mainZone !== mainZone), { pais, mainZone, rutas }];
+    await this.escribiendo(pais, async () => {
+      const foto = await this.datos.leerFoto(pais);
+      const suyas = foto?.rutas.filter((r) => r.mainZone === mainZone) ?? [];
+      if (!foto || !suyas.length) return;
+      const nuevas = [...new Set(suyas.map((r) => r.opl))].flatMap((opl) => enFoto(opl, rutas, suyas));
+      const donde = foto.rutas.findIndex((r) => r.mainZone === mainZone);
+      const demas = foto.rutas.filter((r) => r.mainZone !== mainZone);
+      await this.datos.guardarFoto(
+        { ...foto, rutas: [...demas.slice(0, donde), ...nuevas, ...demas.slice(donde)] },
+        new Date().toISOString(),
+      );
+      this.estados.olvidar(pais);
+
+      // Los ids de la última milla y los volúmenes van en los Excel
+      const { rutas: ids, hayTabla } = await this.ids.leer(pais, ['rutas']);
+      if (!hayTabla) return;
+      const deZona = idsDeRutas(rutas);
+      const porOpl = Object.fromEntries(
+        Object.entries(ids.porOpl).map(([code, filas]) => [
+          code,
+          filas.some(([zona]) => zona === mainZone)
+            ? [...filas.filter(([zona]) => zona !== mainZone), ...deZona.rutas]
+            : filas,
+        ]),
+      );
+      const conZona: RutasIds = { ...ids, porOpl, volumenes: { ...ids.volumenes, ...deZona.volumenes } };
+      await this.ids.guardar(pais, { rutas: conZona, resumen: resumir(conZona) }, usuarioEmail);
+    });
+  }
+
+  /** Lo leído de un OPL, con las zonas que se editaron desde entonces */
+  private conRetoques(pais: string, l: Leido) {
+    for (const r of this.retoques) {
+      const suyas = l.rutas.filter((x) => x.mainZone === r.mainZone);
+      if (r.pais !== pais || !suyas.length) continue;
+      const ids = idsDeRutas(r.rutas);
+      l.rutas = [...l.rutas.filter((x) => x.mainZone !== r.mainZone), ...enFoto(l.opl.code, r.rutas, suyas)];
+      l.ids = {
+        rutas: [...(l.ids?.rutas ?? []).filter(([zona]) => zona !== r.mainZone), ...ids.rutas],
+        volumenes: { ...l.ids?.volumenes, ...ids.volumenes },
+      };
+    }
+  }
+
+  /** De una en una por país: lo que lee y escribe la foto no se cruza con otra escritura */
+  private async escribiendo<T>(pais: string, fn: () => Promise<T>): Promise<T> {
+    const esta = (this.escrituras.get(pais) ?? Promise.resolve()).then(fn);
+    this.escrituras.set(
+      pais,
+      esta.catch(() => undefined),
+    );
+    return esta;
   }
 
   /**
@@ -537,6 +614,12 @@ function idsDeRutas(rutas: RutaDistrito[]): NonNullable<Leido['ids']> {
     ]),
     volumenes,
   };
+}
+
+/** Las rutas de una zona releída, con los servicios que ya se sabían de cada una */
+function enFoto(opl: string, rutas: RutaDistrito[], antes: RutaFoto[]): RutaFoto[] {
+  const servicios = new Map(antes.map((r) => [r.mainRoute, r.servicios]));
+  return rutas.map((r) => ({ ...aFoto(opl, r), servicios: servicios.get(r.mainRoute) ?? [] }));
 }
 
 /** Una fila de rutas de despacho, como queda en la foto */

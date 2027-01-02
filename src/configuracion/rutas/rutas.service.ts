@@ -1,11 +1,11 @@
-import { BadGatewayException, BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import { ContextoPeticion } from '../../nucleo/contexto/contexto-peticion.service.js';
 import { enParalelo } from '../../nucleo/lotes.util.js';
 import { CacheCatalogosService } from '../../ripley/cache-catalogos.service.js';
 import { CatalogosRipleyService } from '../../ripley/catalogos.service.js';
 import type { CatalogoResponse, MainZoneRow, RipleyListResponse } from '../../ripley/interfaces/ripley.interface.js';
 import { RipleyHttpService } from '../../ripley/ripley-http.service.js';
-import type { GuardarRutasDto } from './dto/rutas.dto.js';
+import type { CambioRutaDto, GuardarRutasDto } from './dto/rutas.dto.js';
 import type { MainRouteRow, RutaDistrito, RutaParaGuardar, SizeRow, Tamano, TamanoParaGuardar } from './interfaces/rutas.interface.js';
 
 /** Las dos unidades de la última milla, con el nombre que Ripley pone en las rutas */
@@ -97,6 +97,8 @@ export class RutasService {
   /**
    * Guarda los cambios de una zona: relee la zona, aplica cada cambio sobre su
    * distrito, manda la zona entera y la vuelve a leer para devolver cómo quedó.
+   * Si un cambio dice cómo estaba (`antes`) y en Ripley ya no es así, no guarda
+   * nada: 409 (motivo 'ruta') con la zona como está ahora.
    */
   async guardarRutas(dto: GuardarRutasDto) {
     const pais = dto.pais ?? 'PE';
@@ -106,6 +108,7 @@ export class RutasService {
     const antes: RutaDistrito[] = [];
     const despues: RutaDistrito[] = [];
     const nuevas = filas.map((r) => ({ ...r }));
+    const distintas: string[] = [];
 
     for (const c of dto.cambios) {
       const i = nuevas.findIndex(
@@ -114,6 +117,8 @@ export class RutasService {
       if (i < 0) throw new BadRequestException(`El distrito ${c.distrito} no está en la zona ${dto.mainZone}`);
 
       const actual = nuevas[i];
+      const otro = cambiadoEnRipley(c, aRuta(dto.mainZone, actual));
+      if (otro.length) distintas.push(`${actual.communeOrDistrict.label} (${otro.join(', ')})`);
       const volumen = (id: string | undefined, previo: MainRouteRow['volumeMin']) => {
         if (id === undefined) return previo;
         const t = porId.get(id);
@@ -143,6 +148,13 @@ export class RutasService {
       despues.push(aRuta(dto.mainZone, cambiada));
       nuevas[i] = cambiada;
     }
+
+    if (distintas.length)
+      throw new ConflictException({
+        message: `Alguien cambió en Ripley ${distintas.join('; ')} mientras lo editabas. No se guardó nada de esta zona: revisa cómo está ahora y vuelve a guardar.`,
+        motivo: 'ruta',
+        rutas: filas.map((r) => aRuta(dto.mainZone, r)),
+      });
 
     const payload = { mainZone: dto.mainZone, allRoutes: nuevas.map((r, i) => aRutaParaGuardar(r, i, porId)) };
 
@@ -179,6 +191,21 @@ export class RutasService {
     );
     return data?.rows ?? [];
   }
+}
+
+/** Qué de lo que se va a cambiar ya no está en Ripley como lo veía quien edita (sin `antes`, no se mira) */
+function cambiadoEnRipley({ antes, ...c }: CambioRutaDto, ahora: RutaDistrito): string[] {
+  if (!antes) return [];
+  const mira = (toca: unknown, antes: unknown, ahora: unknown, que: string) =>
+    toca !== undefined && antes !== undefined && String(antes ?? '') !== String(ahora ?? '') ? [que] : [];
+  return [
+    ...mira(c.activa, antes.activa, ahora.activa, 'estado'),
+    ...mira(c.frecuencia, antes.frecuencia, ahora.frecuencia, 'días'),
+    ...mira(c.ultimaMilla, antes.ultimaMilla, ahora.ultimaMilla, 'última milla'),
+    ...mira(c.formato, antes.formato, ahora.formato?.nombre, 'unidad de la última milla'),
+    ...mira(c.volumenMin, antes.volumenMin, ahora.volumenMin?.nombre, 'volumen mínimo'),
+    ...mira(c.volumenMax, antes.volumenMax, ahora.volumenMax?.nombre, 'volumen máximo'),
+  ];
 }
 
 /**

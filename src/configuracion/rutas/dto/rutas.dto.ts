@@ -30,6 +30,37 @@ export class ListarRutasDto extends PaisDto {
   zonas: string[];
 }
 
+/** Cómo veía el panel lo que cambia, con los nombres que enseña: si en Ripley ya no es así, no se guarda */
+export class AntesRutaDto {
+  @IsOptional()
+  @IsBoolean()
+  activa?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(7)
+  @IsInt({ each: true })
+  frecuencia?: number[];
+
+  @IsOptional()
+  @IsInt()
+  ultimaMilla?: number;
+
+  /** «Días» u «Horas» */
+  @IsOptional()
+  @IsString()
+  formato?: string | null;
+
+  /** El nombre del tamaño */
+  @IsOptional()
+  @IsString()
+  volumenMin?: string | null;
+
+  @IsOptional()
+  @IsString()
+  volumenMax?: string | null;
+}
+
 /** Lo que cambia de un distrito; lo que no llega se queda como está en Ripley */
 export class CambioRutaDto {
   /** Id del distrito o comuna (`communeOrDistrict.id`) */
@@ -76,6 +107,12 @@ export class CambioRutaDto {
   @IsString()
   @IsNotEmpty()
   volumenMax?: string;
+
+  /** Con él, 409 si alguien cambió en Ripley lo mismo que se va a guardar */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AntesRutaDto)
+  antes?: AntesRutaDto;
 }
 
 /** Los cambios de una zona: Ripley guarda la zona entera de una vez */

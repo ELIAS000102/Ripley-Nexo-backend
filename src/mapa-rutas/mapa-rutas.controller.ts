@@ -21,6 +21,7 @@ import { Auditar } from '../auditoria/decorators/auditar.decorator.js';
 import type { UsuarioAutenticado } from '../nucleo/contexto/usuario.interface.js';
 import { hoyEnPais } from '../nucleo/fechas.js';
 import { PaisDto } from '../nucleo/dto/pais.dto.js';
+import { GuardarRutasDto } from '../configuracion/rutas/dto/rutas.dto.js';
 import { Usuario } from '../seguridad/sesion/decorators/usuario.decorator.js';
 import { ActualizadorMapaRutasService } from './actualizador-mapa-rutas.service.js';
 import { ConfiguracionMapaRutasService } from './configuracion-mapa-rutas.service.js';
@@ -34,6 +35,7 @@ import {
   ExportarRutasLugarDto,
   GuardarConfiguracionMapaRutasDto,
 } from './dto/mapa-rutas.dto.js';
+import { EdicionMapaRutasService } from './edicion-mapa-rutas.service.js';
 import { ExcelMapaRutasService } from './excel-mapa-rutas.service.js';
 import { RefrescoIdsMapaRutasService } from './refresco-ids-mapa-rutas.service.js';
 
@@ -62,6 +64,7 @@ export class MapaRutasController {
     private readonly datos: DatosMapaRutasService,
     private readonly ids: RefrescoIdsMapaRutasService,
     private readonly excel: ExcelMapaRutasService,
+    private readonly edicion: EdicionMapaRutasService,
   ) {}
 
   /** GET /mapa-rutas?pais=PE → la foto del país (null si nunca se actualizó) */
@@ -111,6 +114,16 @@ export class MapaRutasController {
     res.setHeader('Content-Type', TIPO_XLSX);
     res.setHeader('Content-Disposition', `attachment; filename="${archivo}"`);
     res.send(contenido);
+  }
+
+  /**
+   * PUT /mapa-rutas/rutas {pais, mainZone, cambios} → guarda en Ripley los cambios de una zona y los pasa a las
+   * rutas guardadas. El mismo cuerpo que PUT /configuracion/rutas; 409 (motivo 'ruta') si alguien cambió lo mismo
+   */
+  @Auditar('rutas.guardar')
+  @Put('rutas')
+  async guardarRutas(@Usuario() usuario: UsuarioAutenticado, @Body() body: GuardarRutasDto) {
+    return this.edicion.guardar(body, usuario.email ?? null);
   }
 
   /** POST /mapa-rutas/configuracion/importar?pais=PE (multipart, campo "archivo") → { grupos, errores }; no guarda */

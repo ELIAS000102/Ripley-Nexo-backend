@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { ConflictException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { describe, expect, it, vi } from 'vitest';
@@ -239,5 +240,42 @@ describe('GuardarRutasDto', () => {
     expect(await errores({ mainZone: 'Z1', cambios: [{ distrito: 'd1', formato: 3 }] })).toEqual(['cambios']);
     expect(await errores({ mainZone: 'Z1', cambios: [] })).toEqual(['cambios']);
     expect(await errores({ cambios: [{ distrito: 'd1' }] })).toEqual(['mainZone']);
+  });
+});
+
+describe('Guardar con lo que veía quien edita (`antes`)', () => {
+  const zona = { '/mainroutesZone/Z1': [fila('Barranco'), fila('Lince')], '/sizes': { count: 0, rows: [] } };
+  const dto = (cambio: object) => ({ pais: 'PE', mainZone: 'Z1', cambios: [{ distrito: 'd-Lince', ...cambio }] }) as GuardarRutasDto;
+
+  it('si sigue igual en Ripley, guarda', async () => {
+    const { servicio, put } = armar(zona);
+    await servicio.guardarRutas(
+      dto({ activa: true, frecuencia: [1], antes: { activa: false, frecuencia: [1, 2, 3, 4, 5, 6] } }),
+    );
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('si otra persona cambió lo mismo, no guarda nada y devuelve la zona de ahora', async () => {
+    const { servicio, put } = armar(zona);
+    const e = await servicio
+      .guardarRutas(dto({ frecuencia: [1, 2], ultimaMilla: 2, antes: { frecuencia: [1, 3], ultimaMilla: 0 } }))
+      .catch((x: unknown) => x as ConflictException);
+    expect(e).toBeInstanceOf(ConflictException);
+    const r = (e as ConflictException).getResponse() as { message: string; motivo: string; rutas: unknown[] };
+    expect(r.motivo).toBe('ruta');
+    expect(r.message).toContain('Lince (días)');
+    expect(r.rutas).toHaveLength(2);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('lo que cambió otra persona y aquí no se toca no estorba', async () => {
+    const { servicio, put } = armar(zona);
+    await servicio.guardarRutas(dto({ activa: true, antes: { activa: false, ultimaMilla: 5 } }));
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('el DTO deja pasar `antes` con huecos', async () => {
+    const d = plainToInstance(GuardarRutasDto, dto({ volumenMin: 's1', antes: { volumenMin: null, formato: 'Días' } }));
+    expect(await validate(d)).toEqual([]);
   });
 });
